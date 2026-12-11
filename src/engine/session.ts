@@ -4,7 +4,7 @@
 
 import { config, type Config } from './config';
 import { MotionTracker, type MotionStep } from './motion';
-import { matchSeats, type Rect, type SeatAnchor, type SeatArea, type SeatFrame } from './seats';
+import { matchSeats, registerSeats, type Rect, type SeatAnchor, type SeatArea, type SeatFrame } from './seats';
 import { OcclusionMonitor, type SeatSegment } from './signals';
 import type { PoseFrame, Segment, Signal } from './types';
 
@@ -16,8 +16,19 @@ export type Phase = { baselineStartT: number | null; examStartT: number | null }
 /** 잘린 동작 + 좌석 + 나온 시각(그 동작이 잘려 나온 프레임의 시각, 떨림 제거·끝 유지만큼 늦다) */
 export type EmittedSegment = Segment & { seatId: string; emittedAt: number; n: number };
 
+/**
+ * 좌석 감시 상태.
+ * active = 분석 중, away = 자리 비움(화장실 등, 가림 경보 없음, 돌아오면 자동으로 active),
+ * ended = 감시 종료(조기 퇴실), direct = 감독관 직접 감독(카메라 장애 등). away·ended·direct는 분석하지 않는다.
+ */
+export type SeatMode = 'active' | 'away' | 'ended' | 'direct';
+
+/** 자리 비움·복귀 감지 */
+export type PresenceEvent = { seatId: string; kind: 'left' | 'returned'; t: number };
+
 export type SessionStep = {
   t: number;
+  presence: PresenceEvent[];
   seatFrames: SeatFrame[];
   /** 좌석별 이번 프레임 결과 (떨림 제거 창이 덜 찼으면 null) */
   steps: Record<string, MotionStep | null>;
@@ -48,7 +59,17 @@ export function splitByPhase<T extends Segment & { seatId: string }>(segs: T[], 
 export class SessionAnalyzer {
   private trackers = new Map<string, MotionTracker>();
   private monitors = new Map<string, OcclusionMonitor>();
+  private modes = new Map<string, SeatMode>();
+  /** 좌석 학생이 안 보이기 시작한 시각과 그때 상태 (일어섰는지) */
+  private gone = new Map<string, { since: number; stood: boolean; left: boolean }>();
+  /** 자리 비움 중 다시 보이기 시작한 시각 */
+  private back = new Map<string, number>();
   private n = 0;
+  private patrol = false;
+  /** 감독관이 확인하러 간 좌석: 가림 경보를 내지 않는다 */
+  private checking = new Set<string>();
+  /** 전체 중단 (정전·화재 경보 등): 분석하지 않는다 */
+  paused = false;
   phase: Phase = { baselineStartT: null, examStartT: null };
 
   constructor(
@@ -64,7 +85,61 @@ export class SessionAnalyzer {
   setConfig(c: Config): void {
     this.c = c;
     this.trackers.forEach((t) => t.setConfig(c));
-    this.monitors.forEach((m) => m.setConfig(c));
+    this.monitors.forEach((m) => m.setConfig(this.monitorConfig()));
+  }
+
+  /** [순회 중]: 가림 경보를 늦게 띄운다 (반복 동작 감지는 그대로) */
+  setPatrol(on: boolean): void {
+    this.patrol = on;
+    this.monitors.forEach((m) => m.setConfig(this.monitorConfig()));
+  }
+
+  setChecking(seatId: string, on: boolean): void {
+    if (on) {
+      this.checking.add(seatId);
+      this.monitors.get(seatId)?.reset();
+    } else this.checking.delete(seatId);
+  }
+
+  private monitorConfig(): Config {
+    return this.patrol ? { ...this.c, occlusionAlertSec: this.c.patrolOcclusionSec } : this.c;
+  }
+
+  mode(seatId: string): SeatMode {
+    return this.modes.get(seatId) ?? 'active';
+  }
+
+  /** 좌석 감시 상태를 바꾼다. 분석을 멈췄다 다시 시작하면 그 사이에 걸친 동작은 버린다. */
+  setMode(seatId: string, mode: SeatMode): void {
+    this.modes.set(seatId, mode);
+    this.trackers.get(seatId)?.reset();
+    this.monitors.get(seatId)?.reset();
+    this.gone.delete(seatId);
+    this.back.delete(seatId);
+  }
+
+  /** 전체 중단·재개. 재개하면 중단 전후가 이어진 동작이 생기지 않게 좌석별 흐름을 비운다. */
+  setPaused(on: boolean): void {
+    this.paused = on;
+    this.trackers.forEach((t) => t.reset());
+    this.monitors.forEach((m) => m.reset());
+    this.gone.clear();
+    this.back.clear();
+  }
+
+  /** 한 좌석만 지금 앉은 사람으로 다시 등록한다 (지각 입실, 자리 이동 조정 뒤). 사람이 없으면 false. */
+  registerSeat(seatId: string, frame: PoseFrame, aspect: number): boolean {
+    const seat = this.setup.seats.find((x) => x.id === seatId);
+    if (!seat) return false;
+    const a = registerSeats(frame.poses, [seat], this.setup.zones, aspect, this.c)[seatId];
+    if (!a) return false;
+    this.setup = { ...this.setup, anchors: { ...this.setup.anchors, [seatId]: a } };
+    this.trackers.get(seatId)?.reset();
+    return true;
+  }
+
+  get currentSetup(): SessionSetup {
+    return this.setup;
   }
 
   /** 좌석·통로·등록을 바꾼다. 좌석별 기록은 그대로 둔다 (지우려면 reset). */
@@ -83,12 +158,21 @@ export class SessionAnalyzer {
     const steps: Record<string, MotionStep | null> = {};
     const segments: EmittedSegment[] = [];
     const lost: Signal[] = [];
+    const presence: PresenceEvent[] = [];
     const reg = this.registered;
+    if (this.paused) return { t: frame.t, seatFrames, steps, segments, lost, presence };
 
     for (const sf of seatFrames) {
       const isReg = !!anchors[sf.seatId];
       // 등록한 뒤에는 등록된 좌석만 분석한다
       if (reg && !isReg) continue;
+      const mode = this.mode(sf.seatId);
+      if (mode === 'ended' || mode === 'direct') continue;
+      if (isReg && this.phase.examStartT !== null) {
+        const ev = this.updatePresence(sf, frame.t);
+        if (ev) presence.push(ev);
+      }
+      if (this.mode(sf.seatId) !== 'active') continue;
       const pose = sf.poseIndex >= 0 ? frame.poses[sf.poseIndex]! : null;
       let tr = this.trackers.get(sf.seatId);
       if (!tr) this.trackers.set(sf.seatId, (tr = new MotionTracker(this.c)));
@@ -96,10 +180,11 @@ export class SessionAnalyzer {
       const step = tr.push(pose, frame.t, aspect);
       steps[sf.seatId] = step;
 
-      // 가림 감시: 시험 중, 등록된 좌석만
-      if (isReg && this.phase.examStartT !== null) {
+      // 가림 감시: 시험 중, 등록된 좌석만. 일어서서 나간 것(자리 비움 판정 대기)이나 확인 중인 좌석은 가림으로 세지 않는다
+      const leaving = this.gone.get(sf.seatId)?.stood ?? false;
+      if (isReg && this.phase.examStartT !== null && !leaving && !this.checking.has(sf.seatId)) {
         let m = this.monitors.get(sf.seatId);
-        if (!m) this.monitors.set(sf.seatId, (m = new OcclusionMonitor(sf.seatId, this.c)));
+        if (!m) this.monitors.set(sf.seatId, (m = new OcclusionMonitor(sf.seatId, this.monitorConfig())));
         const sig = m.push(frame.t, sf.status === 'tracked', this.phase.examStartT, [this.cameraId]);
         if (sig) lost.push(sig);
       }
@@ -109,12 +194,47 @@ export class SessionAnalyzer {
         segments.push({ ...s, seatId: sf.seatId, emittedAt: frame.t, n: ++this.n });
       }
     }
-    return { t: frame.t, seatFrames, steps, segments, lost };
+    return { t: frame.t, seatFrames, steps, segments, lost, presence };
+  }
+
+  /**
+   * 자리 비움·복귀 판정. active 좌석에서 일어선 뒤(mover) leaveSec 이상 학생이 안 보이면 자리 비움(away)으로 바꾼다.
+   * away 좌석에서 학생이 returnSec 이상 다시 보이면 active로 되돌린다 (자동 연결, 감독관은 [복귀 확인]).
+   */
+  private updatePresence(sf: SeatFrame, t: number): PresenceEvent | null {
+    const id = sf.seatId;
+    const seen = sf.status === 'tracked';
+    if (this.mode(id) === 'away') {
+      if (!seen) {
+        this.back.delete(id);
+        return null;
+      }
+      const since = this.back.get(id) ?? t;
+      this.back.set(id, since);
+      if (t - since < this.c.presence.returnSec * 1000) return null;
+      this.setMode(id, 'active');
+      return { seatId: id, kind: 'returned', t };
+    }
+    if (seen) {
+      this.gone.delete(id);
+      return null;
+    }
+    let g = this.gone.get(id);
+    if (!g) this.gone.set(id, (g = { since: t, stood: sf.status === 'mover', left: false }));
+    if (g.stood && !g.left && t - g.since >= this.c.presence.leaveSec * 1000) {
+      g.left = true;
+      this.setMode(id, 'away');
+      return { seatId: id, kind: 'left', t };
+    }
+    return null;
   }
 
   reset(): void {
     this.trackers.clear();
     this.monitors.clear();
+    this.modes.clear();
+    this.gone.clear();
+    this.back.clear();
     this.n = 0;
   }
 }

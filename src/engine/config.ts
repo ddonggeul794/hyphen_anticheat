@@ -41,7 +41,14 @@ export const config = {
 
   // 기준 수집 시간. 개발 빌드에서는 슬라이더로 짧게 줄여 시험한다
   baselineSec: 300,
+  // 기준 수집 화면의 좌석별 완료 체크: 기준 수집 시간 중 학생이 보인 비율이 이 값 이상이면 완료 (초기 추정, SPEC에 없음)
+  baselineSeenRatio: 0.5,
   occlusionAlertSec: 10, // 초기 추정
+  // [순회 중]일 때 가림 경보까지의 시간 (감독관이 돌아다니며 학생을 가리는 일이 잦으므로 늦게 띄운다). 초기 추정, SPEC에 없음
+  patrolOcclusionSec: 30,
+  // 자리 비움: 일어선 뒤(이동자) 좌석 학생이 leaveSec 이상 안 보이면 "자리 비움", 다시 returnSec 이상 보이면 "복귀".
+  // 일어서지 않고 안 보이면 가림으로 본다 (occlusionAlertSec). 초기 추정, SPEC에 없음
+  presence: { leaveSec: 5, returnSec: 3 },
 
   // 좌석과 사람 (SPEC 3.10). 거리 단위는 등록 때의 어깨너비
   seats: {

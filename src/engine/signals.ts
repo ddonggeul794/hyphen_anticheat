@@ -113,31 +113,74 @@ export type SignalEvent = {
 };
 
 /**
- * 시험 중 동작을 나온 순서대로 하나씩 넣으며, 그때까지의 정보만으로 신호가 언제 났는지 기록한다.
+ * 실시간 신호 엔진. 시험 중 동작을 나온 순서대로 하나씩 넣으면, 그때까지의 정보만으로
+ * 신호가 새로 났거나(isNew) 기존 신호에 반복이 더해졌는지를 돌려준다. 이미 낸 신호는 거두지 않는다.
+ * 신호 id 규칙은 analyzeRepeats와 같다.
+ */
+export class SignalEngine {
+  private clusterer: RepeatClusterer;
+  private baseline: BaselineVectors = [];
+  private issued = new Map<string, Signal>();
+
+  constructor(
+    private seatIds: string[],
+    private c: Config = config,
+    private cameraIds: string[] = [],
+  ) {
+    this.clusterer = new RepeatClusterer(c);
+  }
+
+  setSeatIds(ids: string[]): void {
+    this.seatIds = ids;
+  }
+
+  /** 기준 수집 동작을 정한다 (보통 시험 시작 때 한 번) */
+  setBaseline(segs: SeatSegment[]): void {
+    this.baseline = segs.map((b) => ({ seatId: b.seatId, group: b.segment.group, vector: vectorize(b.segment, this.c) }));
+  }
+
+  /** 시험 중 동작 하나. t = 동작이 잘려 나온 시각, examStartT = 시험 시작 시각 (같은 기준의 ms) */
+  add(seatId: string, seg: Segment, t: number, examStartT: number): { signal: Signal; isNew: boolean } | null {
+    const a = this.clusterer.add(seatId, seg);
+    if (a.count < this.c.minRepeats) return null;
+    const all = this.clusterer.all();
+    const cl = all.find((x) => x.id === a.clusterId)!;
+    if (evaluateExclusion(cl, { all, seatIds: this.seatIds, baseline: this.baseline }, this.c).reason) return null;
+    const id = `repeat-${cl.seatId}-${cl.group}-${cl.id}`;
+    const prev = this.issued.get(id);
+    const signal: Signal = {
+      id,
+      seatId: cl.seatId,
+      type: 'repeat',
+      group: cl.group,
+      count: cl.count,
+      firstAt: prev?.firstAt ?? cl.members[0]!.startT - examStartT,
+      lastAt: t - examStartT,
+      centroid: [...cl.centroid],
+      cameraIds: this.cameraIds,
+    };
+    this.issued.set(id, signal);
+    return { signal, isNew: !prev };
+  }
+}
+
+/**
+ * 시험 중 동작을 나온 순서대로 하나씩 넣으며, 그때까지의 정보만으로 신호가 언제 났는지 기록한다 (평가용).
  * analyzeRepeats는 지금까지 전체를 보고 다시 계산하므로 나중에 다른 좌석이 같은 동작을 하면 신호가 사라질 수 있지만,
- * 실제 앱에서는 이미 뜬 신호이므로 평가는 이 시간순 결과로 한다. 신호 id는 analyzeRepeats와 같은 규칙.
+ * 실제 앱에서는 이미 뜬 신호이므로 평가는 이 시간순 결과로 한다.
  */
 export function signalTimeline(
   input: { baseline: SeatSegment[]; exam: (SeatSegment & { t: number })[]; seatIds: string[] },
   c: Config = config,
 ): SignalEvent[] {
-  const baseline: BaselineVectors = input.baseline.map((b) => ({
-    seatId: b.seatId,
-    group: b.segment.group,
-    vector: vectorize(b.segment, c),
-  }));
-  const r = new RepeatClusterer(c);
-  const issued = new Set<string>();
+  const eng = new SignalEngine(input.seatIds, c);
+  eng.setBaseline(input.baseline);
   const events: SignalEvent[] = [];
   for (const it of input.exam) {
-    const a = r.add(it.seatId, it.segment);
-    if (a.count < c.minRepeats) continue;
-    const all = r.all();
-    const cl = all.find((x) => x.id === a.clusterId)!;
-    if (evaluateExclusion(cl, { all, seatIds: input.seatIds, baseline }, c).reason) continue;
-    const signalId = `repeat-${cl.seatId}-${cl.group}-${cl.id}`;
-    events.push({ t: it.t, seatId: cl.seatId, group: cl.group, signalId, count: cl.count, first: !issued.has(signalId) });
-    issued.add(signalId);
+    const r = eng.add(it.seatId, it.segment, it.t, 0);
+    if (!r) continue;
+    const s = r.signal;
+    events.push({ t: it.t, seatId: s.seatId, group: s.group, signalId: s.id, count: s.count!, first: r.isNew });
   }
   return events;
 }

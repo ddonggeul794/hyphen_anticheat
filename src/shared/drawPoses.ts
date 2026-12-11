@@ -85,6 +85,8 @@ export type SeatOverlay = {
   draft: { rect: Rect; kind: 'seat' | 'zone' } | null;
   /** 화면을 좌우 반전해 보여주는지 (글자만 다시 뒤집어 읽히게 한다) */
   mirror: boolean;
+  /** 좌석 이름 (없으면 id) */
+  label?: (seatId: string) => string;
 };
 
 const STATUS_TEXT: Record<SeatFrame['status'], string> = { tracked: '', missing: '안 보임(공백)', mover: '이동자 무시' };
@@ -113,7 +115,7 @@ export function drawSeats(ctx: CanvasRenderingContext2D, o: SeatOverlay): void {
     ctx.setLineDash(!reg || hidden ? [lw * 3, lw * 2] : []);
     ctx.lineWidth = flagged ? lw * 2 : lw;
     ctx.strokeRect(s.rect.x * w, s.rect.y * h, s.rect.w * w, s.rect.h * h);
-    const text = `${s.id}${reg ? '' : ' (미등록)'}${f && STATUS_TEXT[f.status] ? ` · ${STATUS_TEXT[f.status]}` : ''}`;
+    const text = `${o.label ? o.label(s.id) : s.id}${reg ? '' : ' (미등록)'}${f && STATUS_TEXT[f.status] ? ` · ${STATUS_TEXT[f.status]}` : ''}`;
     label(ctx, text, s.rect.x * w + 4, s.rect.y * h + font + 2, o.mirror, flagged ? '#ff9f0a' : '#fff');
   }
   ctx.setLineDash([]);
