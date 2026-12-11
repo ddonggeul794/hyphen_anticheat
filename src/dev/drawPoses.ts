@@ -14,7 +14,8 @@ export function personColor(i: number): string {
   return PERSON_COLORS[i % PERSON_COLORS.length]!;
 }
 
-export function drawPoses(ctx: CanvasRenderingContext2D, frame: PoseFrame | null): void {
+/** tracked: 분석 중인 사람의 순번 (-1이면 없음). 어깨 사이에 표시한다. */
+export function drawPoses(ctx: CanvasRenderingContext2D, frame: PoseFrame | null, tracked = -1): void {
   const { width: w, height: h } = ctx.canvas;
   ctx.clearRect(0, 0, w, h);
   if (!frame) return;
@@ -25,6 +26,17 @@ export function drawPoses(ctx: CanvasRenderingContext2D, frame: PoseFrame | null
 
   frame.poses.forEach((pose, pi) => {
     const color = personColor(pi);
+    const ls = pose.landmarks[config.roles.leftShoulder];
+    const rs = pose.landmarks[config.roles.rightShoulder];
+    if (pi === tracked && ls && rs) {
+      // 분석 대상 표시: 어깨 중점에 흰 테두리 사각형
+      ctx.globalAlpha = 1;
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = '#fff';
+      const cx = ((ls.x + rs.x) / 2) * w;
+      const cy = ((ls.y + rs.y) / 2) * h;
+      ctx.strokeRect(cx - r * 2, cy - r * 2, r * 4, r * 4);
+    }
     ctx.strokeStyle = color;
     ctx.fillStyle = color;
     ctx.lineWidth = Math.max(2, r / 2);

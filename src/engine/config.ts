@@ -8,8 +8,10 @@ export const config = {
   useZ: false,
   numPoses: 4, // 시연 인원에 맞춤. 많이 늘리면 느려짐
   visibilityMin: 0.5, // 초기 추정
-  smoothing: { type: 'savgol', window: 7, order: 2 }, // 초기 추정
-  segment: { startSpeed: 0, endSpeed: 0, endHoldFrames: 3, minSec: 0.3, maxSec: 4 }, // 속도 기준은 단계 2에서 정함
+  smoothing: { type: 'savgol', window: 7, order: 2 }, // 초기 추정. window는 프레임 수(홀수)라 FPS가 낮으면 시간으로는 길어진다
+  // 속도 단위: 어깨너비/초. startSpeed를 넘으면 동작 시작, endSpeed 아래로 endHoldFrames 프레임 유지되면 끝.
+  // 속도 기준은 초기 추정 (단계 2 직접 확인 필요, 단계 5에서 조정)
+  segment: { startSpeed: 1.0, endSpeed: 0.4, endHoldFrames: 3, minSec: 0.3, maxSec: 4 },
   resampleLength: 20, // 초기 추정
   similarity: 0.8, // 가상 실험값
   minRepeats: 5, // 가상 실험값
@@ -17,6 +19,16 @@ export const config = {
   tremorCV: 0.15, // 초기 추정
   baselineSec: 300,
   occlusionAlertSec: 10, // 초기 추정
+
+  // 특징값 계산에 쓰는 관절의 역할. 값은 모두 landmarks 안에 있어야 한다.
+  // HandLandmarker를 켜면 leftIndex/rightIndex가 손 모델의 검지 끝으로 바뀐다.
+  roles: {
+    nose: 0, leftEar: 7, rightEar: 8,
+    leftShoulder: 11, rightShoulder: 12,
+    leftElbow: 13, rightElbow: 14,
+    leftWrist: 15, rightWrist: 16,
+    leftIndex: 19, rightIndex: 20,
+  },
 
   // 관절을 잇는 선 (그리기용). 양 끝이 landmarks에 없으면 그리지 않는다.
   skeleton: [
@@ -42,3 +54,5 @@ export function landmarkIndices(c: Config = config): number[] {
 export function axisCount(c: Config = config): number {
   return landmarkIndices(c).length * (c.useZ ? 3 : 2);
 }
+
+export const GROUPS = ['head', 'leftArm', 'rightArm'] as const satisfies readonly LandmarkGroup[];
