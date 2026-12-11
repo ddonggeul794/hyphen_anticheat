@@ -13,6 +13,15 @@ export const config = {
   // 속도 기준은 초기 추정 (단계 2 직접 확인 필요, 단계 5에서 조정)
   segment: { startSpeed: 1.0, endSpeed: 0.4, endHoldFrames: 3, minSec: 0.3, maxSec: 4 },
   resampleLength: 20, // 초기 추정
+  // 벡터 정규화 방식.
+  // 'global' = 이어 붙인 뒤 전체 z-정규화 (SPEC 3.6 원안). 축마다 평균 높이(자세)가 달라 자세가 유사도를 좌우한다.
+  //   합성 실험에서 필기와 옆으로 손 뻗기를 같은 묶음으로 묶었다.
+  // 'axisCenter' = 축마다 평균을 빼서 자세를 없앤 뒤 전체 표준편차로 나눔. 합성 실험에서 세 동작을 모두 나눴다.
+  // 합성 실험 결과일 뿐이라 단계 5에서 실측으로 다시 정한다.
+  vectorNorm: 'axisCenter' as 'global' | 'axisCenter',
+  // 손목 속도 축을 벡터에 넣을지. 넣으면 같은 동작을 느리게 했을 때 유사도가 떨어진다
+  // (합성 실험: 2배 느린 같은 동작 0.83 → 빼면 0.97). 속도는 동작 자르기에는 그대로 쓴다.
+  vectorUseSpeed: false,
   similarity: 0.8, // 가상 실험값
   minRepeats: 5, // 가상 실험값
   commonRatio: 0.1, // 가상 실험값

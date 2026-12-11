@@ -23,11 +23,18 @@ const SLIDERS: SliderDef[] = [
     label: '떨림 제거 창 (프레임, 홀수)', min: 1, max: 15, step: 2,
     get: (c) => c.smoothing.window, set: (c, v) => ({ ...c, smoothing: { ...c.smoothing, window: v } }),
   },
+  { label: '유사도 기준 (반복 묶기)', min: 0.5, max: 0.99, step: 0.01, get: (c) => c.similarity, set: (c, v) => ({ ...c, similarity: v }) },
+  { label: '반복 횟수 기준', min: 2, max: 10, step: 1, get: (c) => c.minRepeats, set: (c, v) => ({ ...c, minRepeats: v }) },
+  { label: '리샘플링 길이 L', min: 8, max: 40, step: 1, get: (c) => c.resampleLength, set: (c, v) => ({ ...c, resampleLength: v }) },
   { label: 'visibility 기준', min: 0, max: 1, step: 0.05, get: (c) => c.visibilityMin, set: (c, v) => ({ ...c, visibilityMin: v }) },
 ];
 
 export function Sliders({ cfg, onChange }: { cfg: Config; onChange: (c: Config) => void }) {
-  const values = { smoothing: cfg.smoothing, segment: cfg.segment, visibilityMin: cfg.visibilityMin, numPoses: cfg.numPoses };
+  const values = {
+    smoothing: cfg.smoothing, segment: cfg.segment, visibilityMin: cfg.visibilityMin, numPoses: cfg.numPoses,
+    resampleLength: cfg.resampleLength, vectorNorm: cfg.vectorNorm, vectorUseSpeed: cfg.vectorUseSpeed,
+    similarity: cfg.similarity, minRepeats: cfg.minRepeats,
+  };
   return (
     <section style={{ marginTop: 12 }}>
       <h2 style={{ fontSize: 16, margin: '8px 0' }}>기준값</h2>
@@ -43,6 +50,22 @@ export function Sliders({ cfg, onChange }: { cfg: Config; onChange: (c: Config) 
           </label>
         ))}
       </div>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16, fontSize: 13, marginTop: 6 }}>
+        <label>
+          벡터 정규화{' '}
+          <select value={cfg.vectorNorm} onChange={(e) => onChange({ ...cfg, vectorNorm: e.target.value as Config['vectorNorm'] })}>
+            <option value="axisCenter">축마다 평균 빼기 (axisCenter)</option>
+            <option value="global">전체 z-정규화 (global, SPEC 원안)</option>
+          </select>
+        </label>
+        <label>
+          <input type="checkbox" checked={cfg.vectorUseSpeed} onChange={(e) => onChange({ ...cfg, vectorUseSpeed: e.target.checked })} />{' '}
+          손목 속도 축을 벡터에 넣기
+        </label>
+      </div>
+      <p style={{ fontSize: 12, color: '#666', margin: '4px 0' }}>
+        반복 묶기 기준값을 바꾸면 지금까지 잘린 동작을 처음부터 다시 묶는다 (동작 자르기 기준은 앞으로 들어올 동작부터 적용).
+      </p>
       {cfg.segment.endSpeed > cfg.segment.startSpeed && (
         <p style={{ color: '#c00', fontSize: 13 }}>끝 속도가 시작 속도보다 큽니다. 끝 속도는 시작 속도보다 작아야 합니다.</p>
       )}

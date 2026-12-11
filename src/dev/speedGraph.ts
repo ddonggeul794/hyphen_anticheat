@@ -15,6 +15,7 @@ export function drawSpeedGraph(
   history: HistoryPoint[],
   segments: (Segment & { n: number })[],
   c: Config,
+  labels: Map<number, string> = new Map(),
 ): void {
   const dpr = window.devicePixelRatio || 1;
   const cssW = ctx.canvas.clientWidth;
@@ -71,7 +72,7 @@ export function drawSpeedGraph(
       ctx.fillStyle = 'rgba(52, 199, 89, 0.35)';
       ctx.fillRect(x0, top, Math.max(2, x1 - x0), h);
       ctx.fillStyle = '#1b7f3a';
-      ctx.fillText(`#${s.n}`, x0 + 2, top + 12);
+      ctx.fillText(`#${s.n}${labels.get(s.n) ?? ''}`, x0 + 2, top + 12);
     }
 
     // 기준선: 시작(빨강), 끝(파랑)

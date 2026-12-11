@@ -11,6 +11,9 @@ export const FEATURE_NAMES: Record<Group, readonly string[]> = {
   rightArm: ['팔꿈치 x', '팔꿈치 y', '손목 x', '손목 y', '검지 x', '검지 y', '손-얼굴 거리', '손 높이', '손목 속도'],
 };
 
+/** 속도 축의 위치 (config.vectorUseSpeed가 false면 벡터에서 뺀다) */
+export const SPEED_AXES: Record<Group, readonly number[]> = { head: [], leftArm: [8], rightArm: [8] };
+
 const dist = (a: Vec2, b: Vec2) => Math.hypot(a.x - b.x, a.y - b.y);
 
 /** 묶음의 움직임을 재는 관절 (어깨는 원점 기준이라 빼고, 묶음의 나머지 관절). */

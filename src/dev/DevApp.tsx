@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { axisCount, config, GROUPS, landmarkIndices, type Config } from '../engine/config';
 import { MotionTracker } from '../engine/motion';
+import { clusterSegments } from '../engine/repeat';
 import { createPoseDetector, visibleCount, type PoseDetector } from '../engine/pose';
 import { pickNearestPose, shoulderCenter } from '../engine/seats';
 import type { Group, PoseFrame, Segment, Vec2 } from '../engine/types';
@@ -10,11 +11,16 @@ import { listCameras, openCamera, RESOLUTIONS, stopStream, type CameraChoice } f
 import { drawPoses, personColor } from './drawPoses';
 import { drawSpeedGraph, GRAPH_WINDOW_MS, GROUP_LABELS, type HistoryPoint } from './speedGraph';
 import { Sliders } from './Sliders';
+import { RepeatTable } from './RepeatTable';
 
 // 개발 빌드: 카메라 선택, 관절 표시, 처리 FPS (단계 1) + 속도 그래프와 동작 자르기 (단계 2).
 // 영상 프레임은 <video>로 보여주고 MediaPipe에 넘기기만 한다. 캔버스·저장소·서버 어디에도 쓰지 않는다.
 
 const MODELS = ['pose_landmarker_lite.task', 'pose_landmarker_full.task'];
+/** 개발 빌드는 한 사람만 분석하므로 좌석 하나로 둔다 (좌석 영역은 단계 4) */
+const DEV_SEAT = 'seat-1';
+/** 반복 묶기에 다시 넣을 동작 수 상한 (기준값을 바꾸면 처음부터 다시 묶는다) */
+const MAX_SEGMENTS = 300;
 /** 분석 대상이 이 시간 동안 안 보이면 다음 프레임에서 새로 고른다 */
 const LOST_RESET_MS = 1500;
 
@@ -60,7 +66,23 @@ export function DevApp() {
     fps: 0, inferMs: 0, people: [], tracked: -1, videoSize: '-',
     speeds: { head: null, leftArm: null, rightArm: null },
   });
-  const [segList, setSegList] = useState<NumberedSegment[]>([]);
+  const [allSegs, setAllSegs] = useState<NumberedSegment[]>([]);
+  const labelsRef = useRef(new Map<number, string>());
+
+  // 잘린 동작 전체를 현재 기준값으로 처음부터 다시 묶는다 (기준값을 바꾸면 바로 다시 계산)
+  const repeat = useMemo(
+    () => clusterSegments(allSegs.map((segment) => ({ seatId: DEV_SEAT, segment })), cfg),
+    [allSegs, cfg],
+  );
+  useEffect(() => {
+    const m = new Map<number, string>();
+    allSegs.forEach((s, i) => m.set(s.n, `→${repeat.assignments[i]!.clusterId}`));
+    labelsRef.current = m;
+  }, [allSegs, repeat]);
+  const segList = useMemo(
+    () => allSegs.map((s, i) => ({ s, a: repeat.assignments[i]! })).reverse().slice(0, 12),
+    [allSegs, repeat],
+  );
 
   // 기준값이 바뀌면 분석에 바로 반영
   useEffect(() => {
@@ -104,7 +126,7 @@ export function DevApp() {
     segmentsRef.current = [];
     segCountRef.current = 0;
     t0Ref.current = null;
-    setSegList([]);
+    setAllSegs([]);
   }, []);
 
   const start = useCallback(async () => {
@@ -176,11 +198,11 @@ export function DevApp() {
       hist.push({ t: step.t, speed, state });
       while (hist.length && hist[0]!.t < step.t - GRAPH_WINDOW_MS - 1000) hist.shift();
       if (step.segments.length) {
-        for (const s of step.segments) segmentsRef.current.push({ ...s, n: ++segCountRef.current });
-        segmentsRef.current = segmentsRef.current.slice(-50);
-        setSegList([...segmentsRef.current].reverse().slice(0, 12));
+        const added = step.segments.map((s) => ({ ...s, n: ++segCountRef.current }));
+        segmentsRef.current = [...segmentsRef.current, ...added].slice(-50);
+        setAllSegs((prev) => [...prev, ...added].slice(-MAX_SEGMENTS));
       }
-      drawSpeedGraph(gctx, hist, segmentsRef.current, c);
+      drawSpeedGraph(gctx, hist, segmentsRef.current, c, labelsRef.current);
     };
 
     const step = () => {
@@ -321,27 +343,40 @@ export function DevApp() {
             빨강 점선 = 시작 기준, 파랑 점선 = 끝 기준, 노랑 = 자르는 중, 초록 = 잘린 동작, 회색 = 결측(가림).
             떨림 제거 때문에 그래프는 약 {trackerRef.current.delayFrames}프레임 늦게 나온다.
           </p>
+          <h3 style={{ fontSize: 14, margin: '8px 0 4px' }}>잘린 동작 (최근 12개)</h3>
           <table style={{ fontSize: 13, borderCollapse: 'collapse', width: '100%', fontVariantNumeric: 'tabular-nums' }}>
             <thead>
               <tr style={{ textAlign: 'left', borderBottom: '1px solid #ccc' }}>
-                <th>#</th><th>묶음</th><th>시작(초)</th><th>길이(초)</th><th>프레임</th>
+                <th>#</th><th>묶음</th><th>시작(초)</th><th>길이(초)</th><th>프레임</th><th>반복 묶음</th>
               </tr>
             </thead>
             <tbody>
               {segList.length === 0 && (
-                <tr><td colSpan={5} style={{ color: '#888' }}>잘린 동작 없음</td></tr>
+                <tr><td colSpan={6} style={{ color: '#888' }}>잘린 동작 없음</td></tr>
               )}
-              {segList.map((s) => (
+              {segList.map(({ s, a }) => (
                 <tr key={s.n}>
                   <td>{s.n}</td>
                   <td>{GROUP_LABELS[s.group]}</td>
                   <td>{rel(s.startT)}</td>
                   <td>{((s.endT - s.startT) / 1000).toFixed(2)}</td>
                   <td>{s.frames.length}</td>
+                  <td>
+                    {a.isNew
+                      ? `새 묶음 #${a.clusterId}${a.similarity ? ` (가장 가까운 ${a.similarity.toFixed(2)})` : ''}`
+                      : `#${a.clusterId}에 추가 (유사도 ${a.similarity.toFixed(2)}, ${a.count}회)`}
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
+
+          <RepeatTable
+            clusters={repeat.clusters}
+            latestId={repeat.assignments[repeat.assignments.length - 1]?.clusterId ?? null}
+            minRepeats={cfg.minRepeats}
+            rel={rel}
+          />
         </div>
       </div>
 
