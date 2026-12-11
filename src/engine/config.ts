@@ -10,8 +10,10 @@ export const config = {
   visibilityMin: 0.5, // 초기 추정
   smoothing: { type: 'savgol', window: 7, order: 2 }, // 초기 추정. window는 프레임 수(홀수)라 FPS가 낮으면 시간으로는 길어진다
   // 속도 단위: 어깨너비/초. startSpeed를 넘으면 동작 시작, endSpeed 아래로 endHoldFrames 프레임 유지되면 끝.
-  // 속도 기준은 초기 추정 (단계 2 직접 확인 필요, 단계 5에서 조정)
-  segment: { startSpeed: 1.0, endSpeed: 0.4, endHoldFrames: 3, minSec: 0.3, maxSec: 4 },
+  // 속도 기준: 노트북 웹캠 직접 확인(2026-12-11, 약 4fps, 떨림 제거 창 7)에서 가만히 있을 때 약 0.10,
+  // 진동할 때 0.15~0.30, 심하게 요동칠 때 0.45~0.55까지 올라가 endSpeed를 그 위인 0.6으로 정했다.
+  // startSpeed 1.0은 안경 만지기가 잘리는 것까지 확인. 단계 5 녹화로 다시 조정한다.
+  segment: { startSpeed: 1.0, endSpeed: 0.6, endHoldFrames: 3, minSec: 0.3, maxSec: 4 },
   resampleLength: 20, // 초기 추정
   // 벡터 정규화 방식.
   // 'global' = 이어 붙인 뒤 전체 z-정규화 (SPEC 3.6 원안). 축마다 평균 높이(자세)가 달라 자세가 유사도를 좌우한다.
