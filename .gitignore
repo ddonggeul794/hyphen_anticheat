@@ -1,0 +1,7 @@
+node_modules
+dist
+*.local
+.vite
+coverage
+# 좌표 녹화 파일은 팀원 본인 촬영분만, 필요할 때 명시적으로 추가
+recordings/

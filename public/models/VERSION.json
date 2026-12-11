@@ -1,0 +1,16 @@
+{
+  "note": "모델과 wasm은 CDN 없이 여기서 직접 제공한다. 버전을 바꾸면 이 파일과 package.json을 같이 고친다.",
+  "tasksVision": "1.3.0",
+  "wasm": ["wasm/vision_wasm_internal.js", "wasm/vision_wasm_internal.wasm"],
+  "models": {
+    "pose_landmarker_lite.task": {
+      "source": "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
+      "sha256": "59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a"
+    },
+    "pose_landmarker_full.task": {
+      "source": "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task",
+      "sha256": "5134a3aad27a58b93da0088d431f366da362b44e3ccfbe3462b3827a839011b1"
+    }
+  },
+  "license": "Apache-2.0 (LICENSE-mediapipe.txt)"
+}
