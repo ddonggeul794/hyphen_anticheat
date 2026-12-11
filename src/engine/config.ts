@@ -26,10 +26,30 @@ export const config = {
   vectorUseSpeed: false,
   similarity: 0.8, // 가상 실험값
   minRepeats: 5, // 가상 실험값
+
+  // 제외 규칙 (SPEC 3.8)
+  // 시험 전 버릇: 반복 묶음의 중심 벡터가 기준 수집 동작 하나와라도 이 유사도 이상이면 제외. SPEC 0.8 (= similarity와 같은 값으로 시작)
+  habitSimilarity: 0.8,
+  // 흔한 동작: 같은 묶음(부위 같고 중심 벡터 유사도 ≥ similarity)이 다른 좌석의 이 비율 이상에 있으면 제외
   commonRatio: 0.1, // 가상 실험값
+  // 흔한 동작으로 셀 때 다른 좌석 묶음의 최소 횟수. 한 번 비슷하게 움직인 것만으로 빼지 않게 한다 (초기 추정, SPEC에 없음)
+  commonMinRepeats: 2,
+  // 규칙적 떨림: 동작 시작 간격의 변동계수(표준편차/평균)가 tremorCV 미만이고
+  // 평균 간격이 tremorMaxPeriodSec 이하인 "짧은" 반복이면 제외. 느린 규칙적 반복(안경 만지기 등)은 빼지 않기 위함
   tremorCV: 0.15, // 초기 추정
+  tremorMaxPeriodSec: 2, // 초기 추정 (SPEC에 없음)
+
+  // 기준 수집 시간. 개발 빌드에서는 슬라이더로 짧게 줄여 시험한다
   baselineSec: 300,
   occlusionAlertSec: 10, // 초기 추정
+
+  // 좌석과 사람 (SPEC 3.10). 거리 단위는 등록 때의 어깨너비
+  seats: {
+    // 등록 위치(어깨 중점)에서 이 거리보다 멀리 있는 사람은 그 좌석 학생으로 보지 않는다 (이동자·옆 사람)
+    maxOffset: 1.0, // 초기 추정
+    // 어깨 중점이 등록 높이보다 이만큼 올라가면 일어선 것으로 보고 이동자로 처리한다
+    standRise: 0.6, // 초기 추정
+  },
 
   // 특징값 계산에 쓰는 관절의 역할. 값은 모두 landmarks 안에 있어야 한다.
   // HandLandmarker를 켜면 leftIndex/rightIndex가 손 모델의 검지 끝으로 바뀐다.
@@ -66,4 +86,34 @@ export function axisCount(c: Config = config): number {
   return landmarkIndices(c).length * (c.useZ ? 3 : 2);
 }
 
-export const GROUPS = ['head', 'leftArm', 'rightArm'] as const satisfies readonly LandmarkGroup[];
+/**
+ * JSON에서 불러온 값을 base 위에 덮어쓴다. base에 있는 키만, 같은 종류(숫자·문자·불·배열·객체)일 때만 받는다.
+ * 잘못된 키나 종류는 무시하고 목록으로 돌려준다.
+ */
+export function mergeConfig(base: Config, input: unknown): { cfg: Config; ignored: string[] } {
+  const ignored: string[] = [];
+  const kind = (v: unknown) => (Array.isArray(v) ? 'array' : v === null ? 'null' : typeof v);
+  const merge = (b: unknown, x: unknown, path: string): unknown => {
+    if (kind(b) !== kind(x)) {
+      ignored.push(path || '(전체)');
+      return b;
+    }
+    if (kind(b) === 'object') {
+      const out: Record<string, unknown> = { ...(b as Record<string, unknown>) };
+      for (const [k, v] of Object.entries(x as Record<string, unknown>)) {
+        const p = path ? `${path}.${k}` : k;
+        if (!(k in out)) ignored.push(p);
+        else out[k] = merge(out[k], v, p);
+      }
+      return out;
+    }
+    if (typeof x === 'number' && !Number.isFinite(x)) {
+      ignored.push(path);
+      return b;
+    }
+    return x;
+  };
+  return { cfg: merge(base, input, '') as Config, ignored };
+}
+
+export const GROUPS =['head', 'leftArm', 'rightArm'] as const satisfies readonly LandmarkGroup[];

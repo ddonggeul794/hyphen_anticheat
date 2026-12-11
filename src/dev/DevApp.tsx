@@ -1,39 +1,46 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
 import { axisCount, config, GROUPS, landmarkIndices, type Config } from '../engine/config';
 import { MotionTracker } from '../engine/motion';
-import { clusterSegments } from '../engine/repeat';
 import { createPoseDetector, visibleCount, type PoseDetector } from '../engine/pose';
-import { pickNearestPose, shoulderCenter } from '../engine/seats';
-import type { Group, PoseFrame, Segment, Vec2 } from '../engine/types';
+import { matchSeats, rectFromPoints, registerSeats, type Rect, type SeatAnchor, type SeatArea, type SeatFrame } from '../engine/seats';
+import { analyzeRepeats, OcclusionMonitor, type SeatSegment } from '../engine/signals';
+import type { Group, PoseFrame, Segment, Signal, Vec2 } from '../engine/types';
 import { EnvCheck } from '../shared/EnvCheck';
 import { FpsCounter } from '../shared/fps';
 import { listCameras, openCamera, RESOLUTIONS, stopStream, type CameraChoice } from './camera';
-import { drawPoses, personColor } from './drawPoses';
+import { drawPoses, drawSeats, personColor } from './drawPoses';
+import { REASON_TEXT, RepeatTable } from './RepeatTable';
 import { drawSpeedGraph, GRAPH_WINDOW_MS, GROUP_LABELS, type HistoryPoint } from './speedGraph';
 import { Sliders } from './Sliders';
-import { RepeatTable } from './RepeatTable';
 
-// 개발 빌드: 카메라 선택, 관절 표시, 처리 FPS (단계 1) + 속도 그래프와 동작 자르기 (단계 2).
+// 개발 빌드: 관절 표시(단계 1), 동작 자르기(단계 2), 반복 묶기(단계 3),
+// 좌석 영역·등록·기준 수집·제외 규칙·의심 신호(단계 4).
 // 영상 프레임은 <video>로 보여주고 MediaPipe에 넘기기만 한다. 캔버스·저장소·서버 어디에도 쓰지 않는다.
 
 const MODELS = ['pose_landmarker_lite.task', 'pose_landmarker_full.task'];
-/** 개발 빌드는 한 사람만 분석하므로 좌석 하나로 둔다 (좌석 영역은 단계 4) */
-const DEV_SEAT = 'seat-1';
-/** 반복 묶기에 다시 넣을 동작 수 상한 (기준값을 바꾸면 처음부터 다시 묶는다) */
-const MAX_SEGMENTS = 300;
-/** 분석 대상이 이 시간 동안 안 보이면 다음 프레임에서 새로 고른다 */
-const LOST_RESET_MS = 1500;
+/** 좌석을 그리지 않았을 때 쓰는 화면 전체 좌석 */
+const WHOLE_SEAT: SeatArea = { id: 'seat-1', rect: { x: 0, y: 0, w: 1, h: 1 } };
+/** 개발 빌드는 카메라 한 대 */
+const DEV_CAMERA = 'cam-1';
+/** 다시 계산할 동작 수 상한 (기준값을 바꾸면 처음부터 다시 묶는다) */
+const MAX_SEGMENTS = 1000;
+/** 너무 작은 사각형(실수로 클릭)은 무시 */
+const MIN_RECT = 0.02;
 
 type Stats = {
   fps: number;
   inferMs: number;
   people: number[];
-  tracked: number;
   videoSize: string;
   speeds: Record<Group, number | null>;
 };
 
-type NumberedSegment = Segment & { n: number };
+type NumberedSegment = Segment & { n: number; seatId: string };
+
+/** 단계: 자유 관찰 → 기준 수집 → 시험 중. 시각은 프레임 시각(performance.now 기준 ms). */
+type Phase = { baselineStartT: number | null; examStartT: number | null };
+
+type DrawMode = 'none' | 'seat' | 'zone';
 
 export function DevApp() {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -47,48 +54,128 @@ export function DevApp() {
 
   const [cfg, setCfg] = useState<Config>(config);
   const cfgRef = useRef(cfg);
-  const trackerRef = useRef(new MotionTracker(config));
-  const trackedRef = useRef<{ idx: number; center: Vec2 | null; seenAt: number }>({ idx: -1, center: null, seenAt: 0 });
-  const historyRef = useRef<HistoryPoint[]>([]);
+
+  // 좌석
+  const [seatAreas, setSeatAreas] = useState<SeatArea[]>([]);
+  const [zones, setZones] = useState<Rect[]>([]);
+  const [anchors, setAnchors] = useState<Record<string, SeatAnchor>>({});
+  const [drawMode, setDrawMode] = useState<DrawMode>('none');
+  const drawModeRef = useRef(drawMode);
+  const seats = useMemo(() => (seatAreas.length ? seatAreas : [WHOLE_SEAT]), [seatAreas]);
+  const seatsRef = useRef(seats);
+  const zonesRef = useRef(zones);
+  const anchorsRef = useRef(anchors);
+  const seatFramesRef = useRef<SeatFrame[]>([]);
+  const draftRef = useRef<{ start: Vec2; rect: Rect } | null>(null);
+  const flaggedRef = useRef(new Set<string>());
+  const [seatFrames, setSeatFrames] = useState<SeatFrame[]>([]);
+
+  // 좌석별 분석
+  const trackersRef = useRef(new Map<string, MotionTracker>());
+  const historiesRef = useRef(new Map<string, HistoryPoint[]>());
+  const monitorsRef = useRef(new Map<string, OcclusionMonitor>());
   const segmentsRef = useRef<NumberedSegment[]>([]);
   const segCountRef = useRef(0);
   const t0Ref = useRef<number | null>(null);
+  const [allSegs, setAllSegs] = useState<NumberedSegment[]>([]);
+  const [lostSignals, setLostSignals] = useState<Signal[]>([]);
+  const [graphSeat, setGraphSeat] = useState(WHOLE_SEAT.id);
+  const graphSeatRef = useRef(graphSeat);
+  const labelsRef = useRef(new Map<number, string>());
+
+  // 단계
+  const [phase, setPhaseState] = useState<Phase>({ baselineStartT: null, examStartT: null });
+  const phaseRef = useRef(phase);
+  const setPhase = useCallback((p: Phase) => {
+    phaseRef.current = p;
+    setPhaseState(p);
+  }, []);
+  const [now, setNow] = useState(0);
 
   const [cameras, setCameras] = useState<MediaDeviceInfo[]>([]);
   const [choice, setChoice] = useState<CameraChoice>('facing:user');
   const [resIdx, setResIdx] = useState(0);
   const [model, setModel] = useState<string>(config.model.pose);
   const [mirror, setMirror] = useState(true);
+  const mirrorRef = useRef(mirror);
   const [running, setRunning] = useState(false);
   const [modelInfo, setModelInfo] = useState('모델 불러오는 중…');
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [stats, setStats] = useState<Stats>({
-    fps: 0, inferMs: 0, people: [], tracked: -1, videoSize: '-',
+    fps: 0, inferMs: 0, people: [], videoSize: '-',
     speeds: { head: null, leftArm: null, rightArm: null },
   });
-  const [allSegs, setAllSegs] = useState<NumberedSegment[]>([]);
-  const labelsRef = useRef(new Map<number, string>());
 
-  // 잘린 동작 전체를 현재 기준값으로 처음부터 다시 묶는다 (기준값을 바꾸면 바로 다시 계산)
-  const repeat = useMemo(
-    () => clusterSegments(allSegs.map((segment) => ({ seatId: DEV_SEAT, segment })), cfg),
-    [allSegs, cfg],
-  );
+  // 화면 값 → 프레임 루프에서 읽는 ref
+  useEffect(() => { seatsRef.current = seats; }, [seats]);
+  useEffect(() => { zonesRef.current = zones; }, [zones]);
+  useEffect(() => { anchorsRef.current = anchors; }, [anchors]);
+  useEffect(() => { mirrorRef.current = mirror; }, [mirror]);
+  useEffect(() => { drawModeRef.current = drawMode; }, [drawMode]);
+  useEffect(() => { graphSeatRef.current = graphSeat; }, [graphSeat]);
   useEffect(() => {
-    const m = new Map<number, string>();
-    allSegs.forEach((s, i) => m.set(s.n, `→${repeat.assignments[i]!.clusterId}`));
-    labelsRef.current = m;
-  }, [allSegs, repeat]);
-  const segList = useMemo(
-    () => allSegs.map((s, i) => ({ s, a: repeat.assignments[i]! })).reverse().slice(0, 12),
-    [allSegs, repeat],
-  );
+    if (!seats.some((s) => s.id === graphSeat)) setGraphSeat(seats[0]!.id);
+  }, [seats, graphSeat]);
 
   // 기준값이 바뀌면 분석에 바로 반영
   useEffect(() => {
     cfgRef.current = cfg;
-    trackerRef.current.setConfig(cfg);
+    trackersRef.current.forEach((t) => t.setConfig(cfg));
+    monitorsRef.current.forEach((m) => m.setConfig(cfg));
   }, [cfg]);
+
+  // 기준 수집 동작 / 시험 중 동작 나누기. 동작의 시작 시각으로 나눈다.
+  const split = useMemo(() => {
+    const { baselineStartT: b, examStartT: e } = phase;
+    const baseline: SeatSegment[] = [];
+    const exam: SeatSegment[] = [];
+    const examSegs: NumberedSegment[] = [];
+    for (const s of allSegs) {
+      const item = { seatId: s.seatId, segment: s };
+      if (b !== null && s.startT >= b && (e === null || s.startT < e)) baseline.push(item);
+      else if (b === null || (e !== null && s.startT >= e)) {
+        exam.push(item);
+        examSegs.push(s);
+      }
+    }
+    return { baseline, exam, examSegs };
+  }, [allSegs, phase]);
+
+  const seatIds = useMemo(() => {
+    const reg = Object.keys(anchors);
+    return reg.length ? reg : seats.map((s) => s.id);
+  }, [anchors, seats]);
+
+  // 반복 묶기 → 제외 규칙 → 신호를 현재 기준값으로 처음부터 다시 계산
+  const analysis = useMemo(
+    () => analyzeRepeats({
+      baseline: split.baseline,
+      exam: split.exam,
+      seatIds,
+      examStartT: phase.examStartT ?? t0Ref.current ?? 0,
+      cameraIds: [DEV_CAMERA],
+    }, cfg),
+    [split, seatIds, phase.examStartT, cfg],
+  );
+  const signals = useMemo(
+    () => [...analysis.signals, ...lostSignals].sort((a, b) => b.lastAt - a.lastAt),
+    [analysis.signals, lostSignals],
+  );
+  useEffect(() => {
+    flaggedRef.current = new Set(signals.map((s) => s.seatId));
+    const m = new Map<number, string>();
+    split.examSegs.forEach((s, i) => m.set(s.n, `→${analysis.assignments[i]!.clusterId}`));
+    labelsRef.current = m;
+  }, [signals, split.examSegs, analysis.assignments]);
+
+  const segList = useMemo(() => {
+    const idx = new Map(split.examSegs.map((s, i) => [s.n, i]));
+    return allSegs.slice(-12).reverse().map((s) => {
+      const i = idx.get(s.n);
+      return { s, a: i === undefined ? null : analysis.assignments[i]! };
+    });
+  }, [allSegs, split.examSegs, analysis.assignments]);
 
   // 모델 준비 (모델이나 사람 수를 바꾸면 다시 만든다)
   useEffect(() => {
@@ -119,15 +206,61 @@ export function DevApp() {
     [],
   );
 
-  const resetAnalysis = useCallback(() => {
-    trackerRef.current.reset();
-    trackedRef.current = { idx: -1, center: null, seenAt: 0 };
-    historyRef.current = [];
+  /** 좌석별 분석 기록을 모두 지운다 (좌석 영역·등록은 그대로) */
+  const clearAnalysis = useCallback(() => {
+    trackersRef.current.clear();
+    historiesRef.current.clear();
+    monitorsRef.current.clear();
     segmentsRef.current = [];
     segCountRef.current = 0;
     t0Ref.current = null;
     setAllSegs([]);
+    setLostSignals([]);
   }, []);
+
+  const resetAnalysis = useCallback(() => {
+    clearAnalysis();
+    setPhase({ baselineStartT: null, examStartT: null });
+  }, [clearAnalysis, setPhase]);
+
+  const register = useCallback((): boolean => {
+    const f = frameRef.current;
+    const v = videoRef.current;
+    if (!f || !v || !v.videoWidth) {
+      setNotice('카메라를 켠 뒤 등록하세요.');
+      return false;
+    }
+    const a = registerSeats(f.poses, seatsRef.current, zonesRef.current, v.videoWidth / v.videoHeight, cfgRef.current);
+    const n = Object.keys(a).length;
+    if (n === 0) {
+      setNotice('좌석 영역 안에 어깨가 보이는 사람이 없어 등록하지 못했습니다.');
+      return false;
+    }
+    anchorsRef.current = a;
+    setAnchors(a);
+    clearAnalysis();
+    const missing = seatsRef.current.filter((s) => !a[s.id]).map((s) => s.id);
+    setNotice(`${n}개 좌석 등록${missing.length ? ` (사람이 없어 빠진 좌석: ${missing.join(', ')})` : ''}. 이후 들어온 사람은 학생으로 세지 않습니다.`);
+    return true;
+  }, [clearAnalysis]);
+
+  const unregister = useCallback(() => {
+    anchorsRef.current = {};
+    setAnchors({});
+    resetAnalysis();
+    setNotice('등록 해제');
+  }, [resetAnalysis]);
+
+  const startBaseline = useCallback(() => {
+    if (Object.keys(anchorsRef.current).length === 0 && !register()) return;
+    clearAnalysis();
+    setPhase({ baselineStartT: performance.now(), examStartT: null });
+  }, [register, clearAnalysis, setPhase]);
+
+  const startExam = useCallback(() => {
+    const p = phaseRef.current;
+    setPhase({ baselineStartT: p.baselineStartT, examStartT: performance.now() });
+  }, [setPhase]);
 
   const start = useCallback(async () => {
     setError(null);
@@ -173,36 +306,82 @@ export function DevApp() {
     let handle = 0;
     const useRvfc = 'requestVideoFrameCallback' in video;
 
+    const trackerOf = (seatId: string) => {
+      let t = trackersRef.current.get(seatId);
+      if (!t) trackersRef.current.set(seatId, (t = new MotionTracker(cfgRef.current)));
+      return t;
+    };
+
     const analyze = (frame: PoseFrame) => {
       const c = cfgRef.current;
       const aspect = video.videoWidth / video.videoHeight;
-      const tr = trackedRef.current;
-      if (tr.center && frame.t - tr.seenAt > LOST_RESET_MS) tr.center = null;
-      const idx = pickNearestPose(frame.poses, tr.center, aspect, c);
-      tr.idx = idx;
-      const pose = idx >= 0 ? frame.poses[idx]! : null;
-      if (pose) {
-        tr.center = shoulderCenter(pose, aspect, c)?.center ?? tr.center;
-        tr.seenAt = frame.t;
+      const ph = phaseRef.current;
+      const frames = matchSeats(frame.poses, seatsRef.current, zonesRef.current, anchorsRef.current, aspect, c);
+      seatFramesRef.current = frames;
+      const added: NumberedSegment[] = [];
+
+      for (const sf of frames) {
+        const registered = !!anchorsRef.current[sf.seatId];
+        // 등록한 뒤에는 등록된 좌석만 분석한다
+        if (Object.keys(anchorsRef.current).length && !registered) continue;
+        const pose = sf.poseIndex >= 0 ? frame.poses[sf.poseIndex]! : null;
+        // 안 보이거나 이동자면 결측(공백)으로 넣는다 → 그 구간에 걸친 동작은 버려진다
+        const step = trackerOf(sf.seatId).push(pose, frame.t, aspect);
+
+        // 가림 감시: 시험 중, 등록된 좌석만
+        if (registered && ph.examStartT !== null) {
+          let m = monitorsRef.current.get(sf.seatId);
+          if (!m) monitorsRef.current.set(sf.seatId, (m = new OcclusionMonitor(sf.seatId, c)));
+          const sig = m.push(frame.t, sf.status === 'tracked', ph.examStartT, [DEV_CAMERA]);
+          if (sig) setLostSignals((prev) => [...prev, sig]);
+        }
+
+        if (!step) continue;
+        if (t0Ref.current === null) t0Ref.current = step.t;
+        const speed = {} as HistoryPoint['speed'];
+        const state = {} as HistoryPoint['state'];
+        for (const g of GROUPS) {
+          speed[g] = step.groups[g].speed;
+          state[g] = step.groups[g].state;
+        }
+        let hist = historiesRef.current.get(sf.seatId);
+        if (!hist) historiesRef.current.set(sf.seatId, (hist = []));
+        hist.push({ t: step.t, speed, state });
+        while (hist.length && hist[0]!.t < step.t - GRAPH_WINDOW_MS - 1000) hist.shift();
+        for (const s of step.segments) {
+          // 기준 수집 시작 전에 시작된 동작은 버린다
+          if (ph.baselineStartT !== null && s.startT < ph.baselineStartT) continue;
+          added.push({ ...s, seatId: sf.seatId, n: ++segCountRef.current });
+        }
       }
-      const step = trackerRef.current.push(pose, frame.t, aspect);
-      if (!step) return;
-      if (t0Ref.current === null) t0Ref.current = step.t;
-      const speed = {} as HistoryPoint['speed'];
-      const state = {} as HistoryPoint['state'];
-      for (const g of GROUPS) {
-        speed[g] = step.groups[g].speed;
-        state[g] = step.groups[g].state;
-      }
-      const hist = historyRef.current;
-      hist.push({ t: step.t, speed, state });
-      while (hist.length && hist[0]!.t < step.t - GRAPH_WINDOW_MS - 1000) hist.shift();
-      if (step.segments.length) {
-        const added = step.segments.map((s) => ({ ...s, n: ++segCountRef.current }));
-        segmentsRef.current = [...segmentsRef.current, ...added].slice(-50);
+
+      if (added.length) {
+        segmentsRef.current = [...segmentsRef.current, ...added].slice(-200);
         setAllSegs((prev) => [...prev, ...added].slice(-MAX_SEGMENTS));
       }
-      drawSpeedGraph(gctx, hist, segmentsRef.current, c, labelsRef.current);
+      const gs = graphSeatRef.current;
+      drawSpeedGraph(
+        gctx,
+        historiesRef.current.get(gs) ?? [],
+        segmentsRef.current.filter((s) => s.seatId === gs),
+        c,
+        labelsRef.current,
+      );
+    };
+
+    const draw = (frame: PoseFrame | null) => {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      const d = draftRef.current;
+      drawSeats(ctx, {
+        seats: seatsRef.current,
+        zones: zonesRef.current,
+        frames: seatFramesRef.current,
+        registered: new Set(Object.keys(anchorsRef.current)),
+        flagged: flaggedRef.current,
+        draft: d ? { rect: d.rect, kind: drawModeRef.current === 'zone' ? 'zone' : 'seat' } : null,
+        mirror: mirrorRef.current,
+      });
+      drawPoses(ctx, frame, seatFramesRef.current.filter((f) => f.poseIndex >= 0).map((f) => f.poseIndex));
     };
 
     const step = () => {
@@ -222,25 +401,34 @@ export function DevApp() {
         inferRef.current.push(t1 - t0);
         if (inferRef.current.length > 30) inferRef.current.shift();
         analyze(frame);
-        drawPoses(ctx, frame, trackedRef.current.idx);
+        draw(frame);
+      } else if (draftRef.current) {
+        draw(frameRef.current);
       }
       handle = useRvfc ? video.requestVideoFrameCallback(step) : requestAnimationFrame(step);
     };
     step();
 
-    // 화면 숫자는 0.5초마다 갱신
+    // 화면 숫자는 0.5초마다 갱신. 기준 수집 시간이 지나면 시험 시작으로 넘어간다.
     const timer = setInterval(() => {
       const f = frameRef.current;
       const ms = inferRef.current;
-      const last = historyRef.current[historyRef.current.length - 1];
+      const hist = historiesRef.current.get(graphSeatRef.current) ?? [];
+      const last = hist[hist.length - 1];
+      const t = performance.now();
+      setNow(t);
+      setSeatFrames(seatFramesRef.current);
       setStats({
         fps: fpsRef.current.fps(),
         inferMs: ms.length ? ms.reduce((a, b) => a + b, 0) / ms.length : 0,
         people: f ? f.poses.map((p) => visibleCount(p, cfgRef.current)) : [],
-        tracked: trackedRef.current.idx,
         videoSize: `${video.videoWidth} × ${video.videoHeight}`,
         speeds: last?.speed ?? { head: null, leftArm: null, rightArm: null },
       });
+      const ph = phaseRef.current;
+      if (ph.baselineStartT !== null && ph.examStartT === null && t - ph.baselineStartT >= cfgRef.current.baselineSec * 1000) {
+        setPhase({ baselineStartT: ph.baselineStartT, examStartT: ph.baselineStartT + cfgRef.current.baselineSec * 1000 });
+      }
     }, 500);
 
     return () => {
@@ -250,14 +438,52 @@ export function DevApp() {
       else cancelAnimationFrame(handle);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
     };
-  }, [running]);
+  }, [running, setPhase]);
+
+  // 좌석·통로 그리기 (영상 위에서 끌기). 좌우 반전 표시면 x를 되돌려 영상 좌표로 바꾼다.
+  const toVideo = (e: PointerEvent<HTMLDivElement>): Vec2 => {
+    const r = e.currentTarget.getBoundingClientRect();
+    const vx = (e.clientX - r.left) / r.width;
+    return { x: mirrorRef.current ? 1 - vx : vx, y: (e.clientY - r.top) / r.height };
+  };
+  const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    if (drawMode === 'none') return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const p = toVideo(e);
+    draftRef.current = { start: p, rect: rectFromPoints(p, p) };
+  };
+  const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    const d = draftRef.current;
+    if (d) d.rect = rectFromPoints(d.start, toVideo(e));
+  };
+  const onPointerUp = () => {
+    const d = draftRef.current;
+    draftRef.current = null;
+    if (!d || d.rect.w < MIN_RECT || d.rect.h < MIN_RECT) return;
+    if (drawMode === 'seat') {
+      setSeatAreas((prev) => {
+        let n = prev.length + 1;
+        while (prev.some((s) => s.id === `seat-${n}`)) n++;
+        return [...prev, { id: `seat-${n}`, rect: d.rect }];
+      });
+      setNotice('좌석을 추가했습니다. 좌석을 바꾸면 [등록(승인)]을 다시 누르세요.');
+    } else if (drawMode === 'zone') {
+      setZones((prev) => [...prev, d.rect]);
+    }
+  };
 
   const nJoints = landmarkIndices(cfg).length;
   const rel = (t: number) => ((t - (t0Ref.current ?? t)) / 1000).toFixed(1);
+  const sec = (ms: number) => (ms / 1000).toFixed(1);
+  const registeredIds = Object.keys(anchors);
+  const phaseName = phase.examStartT !== null ? 'exam' : phase.baselineStartT !== null ? 'baseline' : 'free';
+  const baselineLeft = phase.baselineStartT !== null
+    ? Math.max(0, cfg.baselineSec - (now - phase.baselineStartT) / 1000)
+    : cfg.baselineSec;
 
   return (
-    <main style={{ fontFamily: 'system-ui, sans-serif', padding: 12, maxWidth: 1100, margin: '0 auto' }}>
-      <h1 style={{ fontSize: 20, margin: '4px 0 8px' }}>개발 빌드 · 관절 표시와 동작 자르기</h1>
+    <main style={{ fontFamily: 'system-ui, sans-serif', padding: 12, maxWidth: 1200, margin: '0 auto' }}>
+      <h1 style={{ fontSize: 20, margin: '4px 0 8px' }}>개발 빌드 · 좌석·기준 수집·의심 신호</h1>
 
       <section style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: 8 }}>
         <label>
@@ -290,7 +516,7 @@ export function DevApp() {
         <label>
           최대 인원{' '}
           <select value={cfg.numPoses} onChange={(e) => setCfg({ ...cfg, numPoses: Number(e.target.value) })}>
-            {[1, 2, 3, 4].map((n) => <option key={n} value={n}>{n}</option>)}
+            {[1, 2, 3, 4, 5, 6].map((n) => <option key={n} value={n}>{n}</option>)}
           </select>
         </label>
         <label>
@@ -310,28 +536,113 @@ export function DevApp() {
         <span>
           인식 {stats.people.length}명
           {stats.people.map((n, i) => (
-            <span key={i} style={{ color: personColor(i), marginLeft: 8, fontWeight: 600 }}>
-              ● {n}/{nJoints}{i === stats.tracked ? ' (분석)' : ''}
-            </span>
+            <span key={i} style={{ color: personColor(i), marginLeft: 8, fontWeight: 600 }}>● {n}/{nJoints}</span>
           ))}
         </span>
       </section>
 
+      {/* 좌석·등록·기준 수집 */}
+      <section style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: 8, padding: 8, background: '#f3f6fa', borderRadius: 6 }}>
+        <span style={{ fontSize: 13 }}>그리기:</span>
+        {(['none', 'seat', 'zone'] as const).map((m) => (
+          <label key={m} style={{ fontSize: 13 }}>
+            <input type="radio" checked={drawMode === m} onChange={() => setDrawMode(m)} />
+            {m === 'none' ? '끄기' : m === 'seat' ? '좌석 영역' : '통로(제외 영역)'}
+          </label>
+        ))}
+        <button onClick={() => setSeatAreas((p) => p.slice(0, -1))} disabled={!seatAreas.length}>마지막 좌석 지우기</button>
+        <button onClick={() => setZones((p) => p.slice(0, -1))} disabled={!zones.length}>마지막 통로 지우기</button>
+        <span style={{ width: 12 }} />
+        <button onClick={() => register()} disabled={!running}>등록(승인)</button>
+        <button onClick={unregister} disabled={!registeredIds.length}>등록 해제</button>
+        <span style={{ width: 12 }} />
+        <button onClick={startBaseline} disabled={!running || phaseName === 'baseline'}>
+          기준 수집 시작 ({cfg.baselineSec}초)
+        </button>
+        <button onClick={startExam} disabled={phaseName !== 'baseline'}>지금 시험 시작</button>
+        <strong style={{ fontSize: 14 }}>
+          {phaseName === 'free' && '자유 관찰 (기준 수집 전: 모든 동작을 시험 중처럼 계산, 버릇 제외 없음)'}
+          {phaseName === 'baseline' && `기준 수집 중 · 남은 ${baselineLeft.toFixed(0)}초 (시험지 배부 전 평소 움직임)`}
+          {phaseName === 'exam' && `시험 중 · ${sec(now - phase.examStartT!)}초 · 기준 동작 ${split.baseline.length}개`}
+        </strong>
+        {phaseName === 'baseline' && (
+          <progress value={cfg.baselineSec - baselineLeft} max={cfg.baselineSec} style={{ width: 160 }} />
+        )}
+      </section>
+      {notice && <p style={{ fontSize: 13, color: '#555', margin: '0 0 8px' }}>{notice}</p>}
+
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12 }}>
-        <div style={{ flex: '1 1 420px', minWidth: 0 }}>
+        <div style={{ flex: '1 1 480px', minWidth: 0 }}>
           {/* 영상과 캔버스를 같이 뒤집어 좌표가 어긋나지 않게 한다. 좌표의 left/right(사람 기준)는 바뀌지 않는다. */}
-          <div style={{ position: 'relative', background: '#111', transform: mirror ? 'scaleX(-1)' : undefined, lineHeight: 0 }}>
+          <div
+            onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp}
+            style={{
+              position: 'relative', background: '#111', transform: mirror ? 'scaleX(-1)' : undefined, lineHeight: 0,
+              cursor: drawMode === 'none' ? undefined : 'crosshair', touchAction: drawMode === 'none' ? undefined : 'none',
+            }}
+          >
             <video ref={videoRef} muted playsInline style={{ width: '100%', height: 'auto', display: 'block' }} />
             <canvas ref={canvasRef} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%' }} />
           </div>
           <p style={{ fontSize: 13, color: '#666' }}>
-            관절 {nJoints}개, 축 {axisCount(cfg)}개 · 흐린 점은 visibility {cfg.visibilityMin} 미만 · 흰 네모 = 분석 대상(어깨너비가 가장 큰 사람을 이어서 따라감)
-            · 영상은 저장하지 않음
+            관절 {nJoints}개, 축 {axisCount(cfg)}개 · 흐린 점은 visibility {cfg.visibilityMin} 미만 · 흰 네모 = 좌석에서 따라가는 사람
+            · 점선 좌석 = 미등록 또는 안 보임 · 주황 = 의심 신호 · 영상은 저장하지 않음
+            {seatAreas.length === 0 && ' · 좌석을 그리지 않으면 화면 전체가 seat-1'}
+          </p>
+
+          <table style={{ fontSize: 13, borderCollapse: 'collapse', width: '100%', fontVariantNumeric: 'tabular-nums' }}>
+            <thead>
+              <tr style={{ textAlign: 'left', borderBottom: '1px solid #ccc' }}>
+                <th>좌석</th><th>등록</th><th>상태</th><th>가림 시간</th><th>그래프</th>
+              </tr>
+            </thead>
+            <tbody>
+              {seats.map((s) => {
+                const f = seatFrames.find((x) => x.seatId === s.id);
+                const hidden = monitorsRef.current.get(s.id)?.hiddenSince ?? null;
+                return (
+                  <tr key={s.id}>
+                    <td>{s.id}</td>
+                    <td>{anchors[s.id] ? '등록' : '미등록'}</td>
+                    <td>{!f ? '-' : f.status === 'tracked' ? '따라가는 중' : f.status === 'missing' ? '안 보임 (공백)' : '이동자 무시 (공백)'}</td>
+                    <td>{hidden !== null ? `${sec(now - hidden)}초 / ${cfg.occlusionAlertSec}초` : '-'}</td>
+                    <td><input type="radio" checked={graphSeat === s.id} onChange={() => setGraphSeat(s.id)} /></td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+
+          <h3 style={{ fontSize: 14, margin: '12px 0 4px' }}>의심 신호 ({signals.length}건 · 확인 필요 표시이며 판정은 감독관이 한다)</h3>
+          <table style={{ fontSize: 13, borderCollapse: 'collapse', width: '100%', fontVariantNumeric: 'tabular-nums' }}>
+            <thead>
+              <tr style={{ textAlign: 'left', borderBottom: '1px solid #ccc' }}>
+                <th>종류</th><th>좌석</th><th>부위</th><th>횟수</th><th>처음(초)</th><th>마지막(초)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {signals.length === 0 && <tr><td colSpan={6} style={{ color: '#888' }}>신호 없음</td></tr>}
+              {signals.map((s) => (
+                <tr key={s.id} style={{ color: s.type === 'repeat' ? '#b35c00' : '#c00', fontWeight: 600 }}>
+                  <td>{s.type === 'repeat' ? '반복 동작' : '카메라 가림'}</td>
+                  <td>{s.seatId}</td>
+                  <td>{s.group ? GROUP_LABELS[s.group] : '-'}</td>
+                  <td>{s.count ?? '-'}</td>
+                  <td>{sec(s.firstAt)}</td>
+                  <td>{sec(s.lastAt)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p style={{ fontSize: 12, color: '#666', margin: '2px 0' }}>
+            시각은 시험 시작 기준 (자유 관찰에서는 분석 시작 기준). 제외된 묶음은 오른쪽 표의 결과 칸에
+            {' '}{Object.values(REASON_TEXT).join(' / ')}로 표시한다.
           </p>
         </div>
 
-        <div style={{ flex: '1 1 420px', minWidth: 0 }}>
+        <div style={{ flex: '1 1 480px', minWidth: 0 }}>
           <div style={{ display: 'flex', gap: 16, fontVariantNumeric: 'tabular-nums', fontSize: 14 }}>
+            <span>{graphSeat}</span>
             {GROUPS.map((g) => (
               <span key={g}>
                 {GROUP_LABELS[g]} {stats.speeds[g] === null ? '결측' : stats.speeds[g]!.toFixed(2)}
@@ -340,14 +651,14 @@ export function DevApp() {
           </div>
           <canvas ref={graphRef} style={{ width: '100%', height: 300, display: 'block' }} />
           <p style={{ fontSize: 12, color: '#666', margin: '2px 0 8px' }}>
-            빨강 점선 = 시작 기준, 파랑 점선 = 끝 기준, 노랑 = 자르는 중, 초록 = 잘린 동작, 회색 = 결측(가림).
-            떨림 제거 때문에 그래프는 약 {trackerRef.current.delayFrames}프레임 늦게 나온다.
+            빨강 점선 = 시작 기준, 파랑 점선 = 끝 기준, 노랑 = 자르는 중, 초록 = 잘린 동작, 회색 = 결측(가림·이동자).
+            떨림 제거 때문에 그래프는 약 {Math.floor(cfg.smoothing.window / 2)}프레임 늦게 나온다.
           </p>
           <h3 style={{ fontSize: 14, margin: '8px 0 4px' }}>잘린 동작 (최근 12개)</h3>
           <table style={{ fontSize: 13, borderCollapse: 'collapse', width: '100%', fontVariantNumeric: 'tabular-nums' }}>
             <thead>
               <tr style={{ textAlign: 'left', borderBottom: '1px solid #ccc' }}>
-                <th>#</th><th>묶음</th><th>시작(초)</th><th>길이(초)</th><th>프레임</th><th>반복 묶음</th>
+                <th>#</th><th>좌석</th><th>부위</th><th>시작(초)</th><th>길이(초)</th><th>반복 묶음</th>
               </tr>
             </thead>
             <tbody>
@@ -357,14 +668,16 @@ export function DevApp() {
               {segList.map(({ s, a }) => (
                 <tr key={s.n}>
                   <td>{s.n}</td>
+                  <td>{s.seatId}</td>
                   <td>{GROUP_LABELS[s.group]}</td>
                   <td>{rel(s.startT)}</td>
                   <td>{((s.endT - s.startT) / 1000).toFixed(2)}</td>
-                  <td>{s.frames.length}</td>
                   <td>
-                    {a.isNew
-                      ? `새 묶음 #${a.clusterId}${a.similarity ? ` (가장 가까운 ${a.similarity.toFixed(2)})` : ''}`
-                      : `#${a.clusterId}에 추가 (유사도 ${a.similarity.toFixed(2)}, ${a.count}회)`}
+                    {!a
+                      ? '기준 동작'
+                      : a.isNew
+                        ? `새 묶음 #${a.clusterId}${a.similarity ? ` (가장 가까운 ${a.similarity.toFixed(2)})` : ''}`
+                        : `#${a.clusterId}에 추가 (유사도 ${a.similarity.toFixed(2)}, ${a.count}회)`}
                   </td>
                 </tr>
               ))}
@@ -372,8 +685,9 @@ export function DevApp() {
           </table>
 
           <RepeatTable
-            clusters={repeat.clusters}
-            latestId={repeat.assignments[repeat.assignments.length - 1]?.clusterId ?? null}
+            clusters={analysis.clusters}
+            exclusions={analysis.exclusions}
+            latestId={analysis.assignments[analysis.assignments.length - 1]?.clusterId ?? null}
             minRepeats={cfg.minRepeats}
             rel={rel}
           />

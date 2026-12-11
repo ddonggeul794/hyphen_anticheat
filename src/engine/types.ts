@@ -24,3 +24,16 @@ export type Segment = {
   endT: number;
   frames: { t: number; features: number[] }[];
 };
+
+/** 의심 신호 (SPEC 3.9). 판정이 아니라 "확인 필요" 표시다. 좌표에서 계산한 숫자만 담는다. */
+export type Signal = {
+  id: string;
+  seatId: string;
+  type: 'repeat' | 'camera_lost';
+  group?: Group;
+  count?: number; // 반복 횟수
+  firstAt: number; // 시험 시작 기준 ms
+  lastAt: number;
+  centroid?: number[]; // 궤적 그래프용 (좌표만)
+  cameraIds: string[];
+};
