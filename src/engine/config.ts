@@ -18,8 +18,16 @@ export const config = {
   baselineSec: 300,
   occlusionAlertSec: 10, // 초기 추정
 
+  // 관절을 잇는 선 (그리기용). 양 끝이 landmarks에 없으면 그리지 않는다.
+  skeleton: [
+    [7, 0], [0, 8], // 귀-코-귀
+    [11, 12], // 어깨-어깨
+    [11, 13], [13, 15], [15, 19], // 왼팔
+    [12, 14], [14, 16], [16, 20], // 오른팔
+  ] as [number, number][],
+
   // 모델 파일 (public/models/ 아래, 버전은 public/models/VERSION.json)
-  model: { pose: 'pose_landmarker_lite.task', wasmDir: 'wasm' },
+  model: { pose: 'pose_landmarker_lite.task', wasmDir: 'wasm', delegate: 'GPU' as 'GPU' | 'CPU' },
 };
 
 export type Config = typeof config;
