@@ -5,7 +5,7 @@
 
 import { config, type Config } from './config';
 import { evaluateExclusion, type BaselineVectors, type Exclusion } from './exclude';
-import { clusterSegments, type Assignment, type RepeatCluster } from './repeat';
+import { clusterSegments, RepeatClusterer, type Assignment, type RepeatCluster } from './repeat';
 import type { Segment, Signal } from './types';
 import { vectorize } from './vectorize';
 
@@ -100,4 +100,44 @@ export class OcclusionMonitor {
     this.since = null;
     this.alerted = false;
   }
+}
+
+/** 신호가 새로 나거나(first) 같은 신호에 반복이 더해진 순간. 평가용 */
+export type SignalEvent = {
+  t: number; // 그 동작이 잘려 나온 시각 (실제로 화면에 신호가 뜰 수 있는 가장 이른 시각)
+  seatId: string;
+  group: Signal['group'];
+  signalId: string;
+  count: number;
+  first: boolean;
+};
+
+/**
+ * 시험 중 동작을 나온 순서대로 하나씩 넣으며, 그때까지의 정보만으로 신호가 언제 났는지 기록한다.
+ * analyzeRepeats는 지금까지 전체를 보고 다시 계산하므로 나중에 다른 좌석이 같은 동작을 하면 신호가 사라질 수 있지만,
+ * 실제 앱에서는 이미 뜬 신호이므로 평가는 이 시간순 결과로 한다. 신호 id는 analyzeRepeats와 같은 규칙.
+ */
+export function signalTimeline(
+  input: { baseline: SeatSegment[]; exam: (SeatSegment & { t: number })[]; seatIds: string[] },
+  c: Config = config,
+): SignalEvent[] {
+  const baseline: BaselineVectors = input.baseline.map((b) => ({
+    seatId: b.seatId,
+    group: b.segment.group,
+    vector: vectorize(b.segment, c),
+  }));
+  const r = new RepeatClusterer(c);
+  const issued = new Set<string>();
+  const events: SignalEvent[] = [];
+  for (const it of input.exam) {
+    const a = r.add(it.seatId, it.segment);
+    if (a.count < c.minRepeats) continue;
+    const all = r.all();
+    const cl = all.find((x) => x.id === a.clusterId)!;
+    if (evaluateExclusion(cl, { all, seatIds: input.seatIds, baseline }, c).reason) continue;
+    const signalId = `repeat-${cl.seatId}-${cl.group}-${cl.id}`;
+    events.push({ t: it.t, seatId: cl.seatId, group: cl.group, signalId, count: cl.count, first: !issued.has(signalId) });
+    issued.add(signalId);
+  }
+  return events;
 }

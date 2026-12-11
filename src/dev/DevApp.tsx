@@ -1,21 +1,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
 import { axisCount, config, GROUPS, landmarkIndices, type Config } from '../engine/config';
-import { MotionTracker } from '../engine/motion';
 import { createPoseDetector, visibleCount, type PoseDetector } from '../engine/pose';
-import { matchSeats, rectFromPoints, registerSeats, type Rect, type SeatAnchor, type SeatArea, type SeatFrame } from '../engine/seats';
-import { analyzeRepeats, OcclusionMonitor, type SeatSegment } from '../engine/signals';
-import type { Group, PoseFrame, Segment, Signal, Vec2 } from '../engine/types';
+import { rectFromPoints, registerSeats, type Rect, type SeatAnchor, type SeatArea, type SeatFrame } from '../engine/seats';
+import { SessionAnalyzer, splitByPhase, type EmittedSegment, type Phase, type SessionSetup } from '../engine/session';
+import { analyzeRepeats } from '../engine/signals';
+import type { Group, PoseFrame, Signal, Vec2 } from '../engine/types';
 import { EnvCheck } from '../shared/EnvCheck';
 import { FpsCounter } from '../shared/fps';
 import { listCameras, openCamera, RESOLUTIONS, stopStream, type CameraChoice } from './camera';
 import { drawPoses, drawSeats, personColor } from './drawPoses';
+import { download, EvalPanel } from './EvalPanel';
+import { encodeRecording, recordingDurationMs, type Label, type Recording } from './recording';
 import { REASON_TEXT, RepeatTable } from './RepeatTable';
 import { drawSpeedGraph, GRAPH_WINDOW_MS, GROUP_LABELS, type HistoryPoint } from './speedGraph';
 import { Sliders } from './Sliders';
 
 // 개발 빌드: 관절 표시(단계 1), 동작 자르기(단계 2), 반복 묶기(단계 3),
-// 좌석 영역·등록·기준 수집·제외 규칙·의심 신호(단계 4).
+// 좌석·기준 수집·제외 규칙·의심 신호(단계 4), 좌표 녹화·재생·정답 표시·평가(단계 5).
 // 영상 프레임은 <video>로 보여주고 MediaPipe에 넘기기만 한다. 캔버스·저장소·서버 어디에도 쓰지 않는다.
+// 녹화는 관절 좌표만 JSON 파일로 내려받는다.
 
 const MODELS = ['pose_landmarker_lite.task', 'pose_landmarker_full.task'];
 /** 좌석을 그리지 않았을 때 쓰는 화면 전체 좌석 */
@@ -26,6 +29,7 @@ const DEV_CAMERA = 'cam-1';
 const MAX_SEGMENTS = 1000;
 /** 너무 작은 사각형(실수로 클릭)은 무시 */
 const MIN_RECT = 0.02;
+const PLAY_SPEEDS = [1, 2, 4, 8];
 
 type Stats = {
   fps: number;
@@ -35,12 +39,21 @@ type Stats = {
   speeds: Record<Group, number | null>;
 };
 
-type NumberedSegment = Segment & { n: number; seatId: string };
-
-/** 단계: 자유 관찰 → 기준 수집 → 시험 중. 시각은 프레임 시각(performance.now 기준 ms). */
-type Phase = { baselineStartT: number | null; examStartT: number | null };
-
 type DrawMode = 'none' | 'seat' | 'zone';
+
+/** 녹화 중 상태 (시각은 프레임 시각 그대로, 저장할 때 녹화 시작 기준으로 바꾼다) */
+type RecState = { t0: number; frames: PoseFrame[]; labels: Label[] };
+
+/** 지금 열려 있는 정답 구간 (Space로 시작, 다시 Space로 끝) */
+type OpenLabel = { seatId: string; startT: number };
+
+const NO_PHASE: Phase = { baselineStartT: null, examStartT: null };
+
+function stamp(): string {
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+}
 
 export function DevApp() {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -62,36 +75,35 @@ export function DevApp() {
   const [drawMode, setDrawMode] = useState<DrawMode>('none');
   const drawModeRef = useRef(drawMode);
   const seats = useMemo(() => (seatAreas.length ? seatAreas : [WHOLE_SEAT]), [seatAreas]);
-  const seatsRef = useRef(seats);
-  const zonesRef = useRef(zones);
-  const anchorsRef = useRef(anchors);
+  const setupRef = useRef<SessionSetup>({ seats, zones, anchors });
   const seatFramesRef = useRef<SeatFrame[]>([]);
   const draftRef = useRef<{ start: Vec2; rect: Rect } | null>(null);
   const flaggedRef = useRef(new Set<string>());
   const [seatFrames, setSeatFrames] = useState<SeatFrame[]>([]);
 
-  // 좌석별 분석
-  const trackersRef = useRef(new Map<string, MotionTracker>());
+  // 분석 (실시간 카메라와 재생이 같은 분석기를 쓴다)
+  const analyzerRef = useRef(new SessionAnalyzer(setupRef.current, config, DEV_CAMERA));
   const historiesRef = useRef(new Map<string, HistoryPoint[]>());
-  const monitorsRef = useRef(new Map<string, OcclusionMonitor>());
-  const segmentsRef = useRef<NumberedSegment[]>([]);
-  const segCountRef = useRef(0);
+  const segmentsRef = useRef<EmittedSegment[]>([]);
   const t0Ref = useRef<number | null>(null);
-  const [allSegs, setAllSegs] = useState<NumberedSegment[]>([]);
+  const lastTRef = useRef<number | null>(null);
+  const [allSegs, setAllSegs] = useState<EmittedSegment[]>([]);
   const [lostSignals, setLostSignals] = useState<Signal[]>([]);
   const [graphSeat, setGraphSeat] = useState(WHOLE_SEAT.id);
   const graphSeatRef = useRef(graphSeat);
   const labelsRef = useRef(new Map<number, string>());
 
   // 단계
-  const [phase, setPhaseState] = useState<Phase>({ baselineStartT: null, examStartT: null });
+  const [phase, setPhaseState] = useState<Phase>(NO_PHASE);
   const phaseRef = useRef(phase);
   const setPhase = useCallback((p: Phase) => {
     phaseRef.current = p;
+    analyzerRef.current.phase = p;
     setPhaseState(p);
   }, []);
   const [now, setNow] = useState(0);
 
+  // 카메라
   const [cameras, setCameras] = useState<MediaDeviceInfo[]>([]);
   const [choice, setChoice] = useState<CameraChoice>('facing:user');
   const [resIdx, setResIdx] = useState(0);
@@ -99,6 +111,7 @@ export function DevApp() {
   const [mirror, setMirror] = useState(true);
   const mirrorRef = useRef(mirror);
   const [running, setRunning] = useState(false);
+  const [frameSize, setFrameSize] = useState({ w: 640, h: 480 });
   const [modelInfo, setModelInfo] = useState('모델 불러오는 중…');
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -107,13 +120,30 @@ export function DevApp() {
     speeds: { head: null, leftArm: null, rightArm: null },
   });
 
+  // 녹화·재생·정답 표시·평가 파일
+  const recRef = useRef<RecState | null>(null);
+  const [recording, setRecording] = useState(false);
+  const [recNote, setRecNote] = useState('');
+  const [openLabel, setOpenLabel] = useState<OpenLabel | null>(null);
+  const openLabelRef = useRef<OpenLabel | null>(null);
+  const [labelCount, setLabelCount] = useState(0);
+  const [files, setFiles] = useState<Recording[]>([]);
+  const [play, setPlay] = useState<Recording | null>(null);
+  const playRef = useRef<Recording | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [playSpeed, setPlaySpeed] = useState(1);
+  const playIdxRef = useRef(0);
+  const source: 'camera' | 'playback' = play ? 'playback' : 'camera';
+
   // 화면 값 → 프레임 루프에서 읽는 ref
-  useEffect(() => { seatsRef.current = seats; }, [seats]);
-  useEffect(() => { zonesRef.current = zones; }, [zones]);
-  useEffect(() => { anchorsRef.current = anchors; }, [anchors]);
+  useEffect(() => {
+    setupRef.current = { seats, zones, anchors };
+    analyzerRef.current.setSetup(setupRef.current);
+  }, [seats, zones, anchors]);
   useEffect(() => { mirrorRef.current = mirror; }, [mirror]);
   useEffect(() => { drawModeRef.current = drawMode; }, [drawMode]);
   useEffect(() => { graphSeatRef.current = graphSeat; }, [graphSeat]);
+  useEffect(() => { playRef.current = play; }, [play]);
   useEffect(() => {
     if (!seats.some((s) => s.id === graphSeat)) setGraphSeat(seats[0]!.id);
   }, [seats, graphSeat]);
@@ -121,25 +151,13 @@ export function DevApp() {
   // 기준값이 바뀌면 분석에 바로 반영
   useEffect(() => {
     cfgRef.current = cfg;
-    trackersRef.current.forEach((t) => t.setConfig(cfg));
-    monitorsRef.current.forEach((m) => m.setConfig(cfg));
+    analyzerRef.current.setConfig(cfg);
   }, [cfg]);
 
-  // 기준 수집 동작 / 시험 중 동작 나누기. 동작의 시작 시각으로 나눈다.
+  // 기준 수집 동작 / 시험 중 동작 나누기 (동작의 시작 시각 기준)
   const split = useMemo(() => {
-    const { baselineStartT: b, examStartT: e } = phase;
-    const baseline: SeatSegment[] = [];
-    const exam: SeatSegment[] = [];
-    const examSegs: NumberedSegment[] = [];
-    for (const s of allSegs) {
-      const item = { seatId: s.seatId, segment: s };
-      if (b !== null && s.startT >= b && (e === null || s.startT < e)) baseline.push(item);
-      else if (b === null || (e !== null && s.startT >= e)) {
-        exam.push(item);
-        examSegs.push(s);
-      }
-    }
-    return { baseline, exam, examSegs };
+    const { baseline, exam } = splitByPhase(allSegs, phase);
+    return { baseline, exam, examSegs: exam.map((e) => e.item) };
   }, [allSegs, phase]);
 
   const seatIds = useMemo(() => {
@@ -208,11 +226,9 @@ export function DevApp() {
 
   /** 좌석별 분석 기록을 모두 지운다 (좌석 영역·등록은 그대로) */
   const clearAnalysis = useCallback(() => {
-    trackersRef.current.clear();
+    analyzerRef.current.reset();
     historiesRef.current.clear();
-    monitorsRef.current.clear();
     segmentsRef.current = [];
-    segCountRef.current = 0;
     t0Ref.current = null;
     setAllSegs([]);
     setLostSignals([]);
@@ -220,48 +236,137 @@ export function DevApp() {
 
   const resetAnalysis = useCallback(() => {
     clearAnalysis();
-    setPhase({ baselineStartT: null, examStartT: null });
+    setPhase(NO_PHASE);
   }, [clearAnalysis, setPhase]);
+
+  /** 좌석·통로·등록을 한꺼번에 바꾼다 (재생 시작 때 파일 설정으로) */
+  const applySetup = useCallback((s: SessionSetup) => {
+    const whole = s.seats.length === 1 && s.seats[0]!.id === WHOLE_SEAT.id;
+    setSeatAreas(whole ? [] : s.seats);
+    setZones(s.zones);
+    setAnchors(s.anchors);
+    setupRef.current = s;
+    analyzerRef.current.setSetup(s);
+  }, []);
+
+  const clock = () => lastTRef.current ?? performance.now();
 
   const register = useCallback((): boolean => {
     const f = frameRef.current;
-    const v = videoRef.current;
-    if (!f || !v || !v.videoWidth) {
+    if (!f) {
       setNotice('카메라를 켠 뒤 등록하세요.');
       return false;
     }
-    const a = registerSeats(f.poses, seatsRef.current, zonesRef.current, v.videoWidth / v.videoHeight, cfgRef.current);
+    const s = setupRef.current;
+    const a = registerSeats(f.poses, s.seats, s.zones, frameSize.w / frameSize.h, cfgRef.current);
     const n = Object.keys(a).length;
     if (n === 0) {
       setNotice('좌석 영역 안에 어깨가 보이는 사람이 없어 등록하지 못했습니다.');
       return false;
     }
-    anchorsRef.current = a;
-    setAnchors(a);
+    applySetup({ ...s, anchors: a });
     clearAnalysis();
-    const missing = seatsRef.current.filter((s) => !a[s.id]).map((s) => s.id);
+    const missing = s.seats.filter((x) => !a[x.id]).map((x) => x.id);
     setNotice(`${n}개 좌석 등록${missing.length ? ` (사람이 없어 빠진 좌석: ${missing.join(', ')})` : ''}. 이후 들어온 사람은 학생으로 세지 않습니다.`);
     return true;
-  }, [clearAnalysis]);
+  }, [clearAnalysis, applySetup, frameSize]);
 
   const unregister = useCallback(() => {
-    anchorsRef.current = {};
-    setAnchors({});
+    applySetup({ ...setupRef.current, anchors: {} });
     resetAnalysis();
     setNotice('등록 해제');
-  }, [resetAnalysis]);
+  }, [resetAnalysis, applySetup]);
 
   const startBaseline = useCallback(() => {
-    if (Object.keys(anchorsRef.current).length === 0 && !register()) return;
+    if (Object.keys(setupRef.current.anchors).length === 0 && !register()) return;
     clearAnalysis();
-    setPhase({ baselineStartT: performance.now(), examStartT: null });
+    setPhase({ baselineStartT: clock(), examStartT: null });
   }, [register, clearAnalysis, setPhase]);
 
   const startExam = useCallback(() => {
-    const p = phaseRef.current;
-    setPhase({ baselineStartT: p.baselineStartT, examStartT: performance.now() });
+    setPhase({ baselineStartT: phaseRef.current.baselineStartT, examStartT: clock() });
   }, [setPhase]);
 
+  // ---- 정답 표시 (Space) ----
+  const toggleLabel = useCallback(() => {
+    const t = lastTRef.current;
+    if (t === null || (!recRef.current && !playRef.current)) return;
+    const open = openLabelRef.current;
+    if (!open) {
+      const o = { seatId: graphSeatRef.current, startT: t };
+      openLabelRef.current = o;
+      setOpenLabel(o);
+      return;
+    }
+    const label: Label = { seatId: open.seatId, startT: open.startT, endT: Math.max(t, open.startT) };
+    openLabelRef.current = null;
+    setOpenLabel(null);
+    if (recRef.current) {
+      recRef.current.labels.push(label);
+      setLabelCount(recRef.current.labels.length);
+    } else if (playRef.current) {
+      const cur = playRef.current;
+      const next = { ...cur, labels: [...cur.labels, label] };
+      playRef.current = next;
+      setPlay(next);
+      setFiles((fs) => fs.map((f) => (f.name === cur.name ? next : f)));
+      setLabelCount(next.labels.length);
+    }
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code !== 'Space' || e.repeat) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' && (e.target as HTMLInputElement).type === 'text') return;
+      if (tag === 'TEXTAREA') return;
+      if (!recRef.current && !playRef.current) return;
+      e.preventDefault();
+      toggleLabel();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [toggleLabel]);
+
+  // ---- 녹화 ----
+  const startRecording = useCallback(() => {
+    recRef.current = { t0: clock(), frames: [], labels: [] };
+    openLabelRef.current = null;
+    setOpenLabel(null);
+    setLabelCount(0);
+    setRecording(true);
+  }, []);
+
+  const stopRecording = useCallback(() => {
+    const r = recRef.current;
+    recRef.current = null;
+    setRecording(false);
+    if (!r || r.frames.length === 0) return;
+    const end = r.frames[r.frames.length - 1]!.t;
+    const open = openLabelRef.current;
+    if (open) r.labels.push({ seatId: open.seatId, startT: open.startT, endT: end });
+    openLabelRef.current = null;
+    setOpenLabel(null);
+    const rel = (t: number | null) => (t === null ? null : t - r.t0);
+    const s = setupRef.current;
+    const rec: Recording = {
+      name: `coords-${stamp()}.json`,
+      note: recNote,
+      createdAt: new Date().toISOString(),
+      video: { width: frameSize.w, height: frameSize.h },
+      model,
+      config: cfgRef.current,
+      setup: { seats: s.seats, zones: s.zones, anchors: s.anchors },
+      phase: { baselineStartT: rel(phaseRef.current.baselineStartT), examStartT: rel(phaseRef.current.examStartT) },
+      frames: r.frames.map((f) => ({ ...f, t: f.t - r.t0 })),
+      labels: r.labels.map((l) => ({ ...l, startT: l.startT - r.t0, endT: l.endT - r.t0 })),
+    };
+    download(rec.name, encodeRecording(rec, landmarkIndices()), 'application/json');
+    setFiles((fs) => [...fs, rec]);
+    setNotice(`녹화 저장: ${rec.name} (${(recordingDurationMs(rec) / 1000).toFixed(0)}초, 프레임 ${rec.frames.length}, 정답 ${rec.labels.length}). 아래 평가 표에 추가했습니다.`);
+  }, [recNote, frameSize, model]);
+
+  // ---- 카메라 ----
   const start = useCallback(async () => {
     setError(null);
     stopStream(streamRef.current);
@@ -273,6 +378,7 @@ export function DevApp() {
       const video = videoRef.current!;
       video.srcObject = stream;
       await video.play();
+      setFrameSize({ w: video.videoWidth, h: video.videoHeight });
       setRunning(true);
       setCameras(await listCameras());
     } catch (e) {
@@ -282,151 +388,189 @@ export function DevApp() {
   }, [choice, resIdx]);
 
   const stop = useCallback(() => {
+    if (recRef.current) stopRecording();
     stopStream(streamRef.current);
     streamRef.current = null;
     if (videoRef.current) videoRef.current.srcObject = null;
     frameRef.current = null;
     setRunning(false);
-  }, []);
+  }, [stopRecording]);
 
   // 카메라나 해상도를 바꾸면 켜져 있을 때 다시 연다
   useEffect(() => {
     if (running) void start();
   }, [choice, resIdx]); // eslint 없음: running/start는 의도적으로 제외
 
-  // 프레임 처리 루프: 새 비디오 프레임마다 한 번 처리한다
+  // ---- 재생 ----
+  const startPlayback = useCallback((rec: Recording) => {
+    if (running) stop();
+    if (recRef.current) stopRecording();
+    openLabelRef.current = null;
+    setOpenLabel(null);
+    applySetup(rec.setup);
+    clearAnalysis();
+    setPhase(rec.phase);
+    setFrameSize({ w: rec.video.width, h: rec.video.height });
+    playIdxRef.current = 0;
+    lastTRef.current = null;
+    frameRef.current = null;
+    playRef.current = rec;
+    setPlay(rec);
+    setLabelCount(rec.labels.length);
+    setPlaying(true);
+    setNotice(`재생: ${rec.name} (영상 없음, 좌표만). Space로 정답 구간을 더할 수 있고, 평가 표의 [저장]으로 정답 포함 파일을 받는다.`);
+  }, [running, stop, stopRecording, applySetup, clearAnalysis, setPhase]);
+
+  const closePlayback = useCallback(() => {
+    setPlaying(false);
+    setPlay(null);
+    playRef.current = null;
+    openLabelRef.current = null;
+    setOpenLabel(null);
+    resetAnalysis();
+    frameRef.current = null;
+    lastTRef.current = null;
+  }, [resetAnalysis]);
+
+  // ---- 프레임 처리 (카메라·재생 공통) ----
   useEffect(() => {
-    if (!running) return;
+    const live = source === 'camera' && running;
+    const replay = source === 'playback' && playing;
+    if (!live && !replay) return;
     const video = videoRef.current!;
     const canvas = canvasRef.current!;
     const ctx = canvas.getContext('2d')!;
     const gctx = graphRef.current!.getContext('2d')!;
     let stopped = false;
-    let lastVideoTime = -1;
     let handle = 0;
-    const useRvfc = 'requestVideoFrameCallback' in video;
+    let fileFps = 0;
 
-    const trackerOf = (seatId: string) => {
-      let t = trackersRef.current.get(seatId);
-      if (!t) trackersRef.current.set(seatId, (t = new MotionTracker(cfgRef.current)));
-      return t;
-    };
+    // 화면 크기: 카메라는 영상 크기, 재생은 녹화 파일의 영상 크기
+    const frameSizeRef = { w: frameSize.w, h: frameSize.h };
 
-    const analyze = (frame: PoseFrame) => {
-      const c = cfgRef.current;
-      const aspect = video.videoWidth / video.videoHeight;
-      const ph = phaseRef.current;
-      const frames = matchSeats(frame.poses, seatsRef.current, zonesRef.current, anchorsRef.current, aspect, c);
-      seatFramesRef.current = frames;
-      const added: NumberedSegment[] = [];
+    const handleFrame = (frame: PoseFrame, aspect: number) => {
+      frameRef.current = frame;
+      lastTRef.current = frame.t;
+      const step = analyzerRef.current.push(frame, aspect);
+      seatFramesRef.current = step.seatFrames;
+      if (step.lost.length) setLostSignals((prev) => [...prev, ...step.lost]);
+      if (recRef.current) recRef.current.frames.push(frame);
 
-      for (const sf of frames) {
-        const registered = !!anchorsRef.current[sf.seatId];
-        // 등록한 뒤에는 등록된 좌석만 분석한다
-        if (Object.keys(anchorsRef.current).length && !registered) continue;
-        const pose = sf.poseIndex >= 0 ? frame.poses[sf.poseIndex]! : null;
-        // 안 보이거나 이동자면 결측(공백)으로 넣는다 → 그 구간에 걸친 동작은 버려진다
-        const step = trackerOf(sf.seatId).push(pose, frame.t, aspect);
-
-        // 가림 감시: 시험 중, 등록된 좌석만
-        if (registered && ph.examStartT !== null) {
-          let m = monitorsRef.current.get(sf.seatId);
-          if (!m) monitorsRef.current.set(sf.seatId, (m = new OcclusionMonitor(sf.seatId, c)));
-          const sig = m.push(frame.t, sf.status === 'tracked', ph.examStartT, [DEV_CAMERA]);
-          if (sig) setLostSignals((prev) => [...prev, sig]);
-        }
-
-        if (!step) continue;
-        if (t0Ref.current === null) t0Ref.current = step.t;
+      for (const [seatId, ms] of Object.entries(step.steps)) {
+        if (!ms) continue;
+        if (t0Ref.current === null) t0Ref.current = ms.t;
         const speed = {} as HistoryPoint['speed'];
         const state = {} as HistoryPoint['state'];
         for (const g of GROUPS) {
-          speed[g] = step.groups[g].speed;
-          state[g] = step.groups[g].state;
+          speed[g] = ms.groups[g].speed;
+          state[g] = ms.groups[g].state;
         }
-        let hist = historiesRef.current.get(sf.seatId);
-        if (!hist) historiesRef.current.set(sf.seatId, (hist = []));
-        hist.push({ t: step.t, speed, state });
-        while (hist.length && hist[0]!.t < step.t - GRAPH_WINDOW_MS - 1000) hist.shift();
-        for (const s of step.segments) {
-          // 기준 수집 시작 전에 시작된 동작은 버린다
-          if (ph.baselineStartT !== null && s.startT < ph.baselineStartT) continue;
-          added.push({ ...s, seatId: sf.seatId, n: ++segCountRef.current });
-        }
+        let hist = historiesRef.current.get(seatId);
+        if (!hist) historiesRef.current.set(seatId, (hist = []));
+        hist.push({ t: ms.t, speed, state });
+        while (hist.length && hist[0]!.t < ms.t - GRAPH_WINDOW_MS - 1000) hist.shift();
       }
-
-      if (added.length) {
-        segmentsRef.current = [...segmentsRef.current, ...added].slice(-200);
-        setAllSegs((prev) => [...prev, ...added].slice(-MAX_SEGMENTS));
+      if (step.segments.length) {
+        segmentsRef.current = [...segmentsRef.current, ...step.segments].slice(-200);
+        setAllSegs((prev) => [...prev, ...step.segments].slice(-MAX_SEGMENTS));
       }
-      const gs = graphSeatRef.current;
-      drawSpeedGraph(
-        gctx,
-        historiesRef.current.get(gs) ?? [],
-        segmentsRef.current.filter((s) => s.seatId === gs),
-        c,
-        labelsRef.current,
-      );
     };
 
     const draw = (frame: PoseFrame | null) => {
+      if (canvas.width !== frameSizeRef.w || canvas.height !== frameSizeRef.h) {
+        canvas.width = frameSizeRef.w;
+        canvas.height = frameSizeRef.h;
+      }
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       const d = draftRef.current;
       drawSeats(ctx, {
-        seats: seatsRef.current,
-        zones: zonesRef.current,
+        seats: setupRef.current.seats,
+        zones: setupRef.current.zones,
         frames: seatFramesRef.current,
-        registered: new Set(Object.keys(anchorsRef.current)),
+        registered: new Set(Object.keys(setupRef.current.anchors)),
         flagged: flaggedRef.current,
         draft: d ? { rect: d.rect, kind: drawModeRef.current === 'zone' ? 'zone' : 'seat' } : null,
         mirror: mirrorRef.current,
       });
       drawPoses(ctx, frame, seatFramesRef.current.filter((f) => f.poseIndex >= 0).map((f) => f.poseIndex));
+      const gs = graphSeatRef.current;
+      drawSpeedGraph(gctx, historiesRef.current.get(gs) ?? [], segmentsRef.current.filter((s) => s.seatId === gs), cfgRef.current, labelsRef.current);
     };
 
-    const step = () => {
-      if (stopped) return;
-      const d = detectorRef.current;
-      if (d && video.readyState >= 2 && video.currentTime !== lastVideoTime) {
-        lastVideoTime = video.currentTime;
-        if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
-          canvas.width = video.videoWidth;
-          canvas.height = video.videoHeight;
+    if (live) {
+      let lastVideoTime = -1;
+      const useRvfc = 'requestVideoFrameCallback' in video;
+      const step = () => {
+        if (stopped) return;
+        const d = detectorRef.current;
+        if (d && video.readyState >= 2 && video.currentTime !== lastVideoTime) {
+          lastVideoTime = video.currentTime;
+          frameSizeRef.w = video.videoWidth;
+          frameSizeRef.h = video.videoHeight;
+          const t0 = performance.now();
+          const frame = d.detect(video, t0);
+          const t1 = performance.now();
+          fpsRef.current.tick(t1);
+          inferRef.current.push(t1 - t0);
+          if (inferRef.current.length > 30) inferRef.current.shift();
+          handleFrame(frame, video.videoWidth / video.videoHeight);
+          draw(frame);
+        } else if (draftRef.current) {
+          draw(frameRef.current);
         }
-        const t0 = performance.now();
-        const frame = d.detect(video, t0);
-        const t1 = performance.now();
-        frameRef.current = frame;
-        fpsRef.current.tick(t1);
-        inferRef.current.push(t1 - t0);
-        if (inferRef.current.length > 30) inferRef.current.shift();
-        analyze(frame);
-        draw(frame);
-      } else if (draftRef.current) {
-        draw(frameRef.current);
-      }
-      handle = useRvfc ? video.requestVideoFrameCallback(step) : requestAnimationFrame(step);
-    };
-    step();
+        handle = useRvfc ? video.requestVideoFrameCallback(step) : requestAnimationFrame(step);
+      };
+      step();
+    } else {
+      const rec = playRef.current!;
+      fileFps = rec.frames.length > 1 ? (rec.frames.length - 1) / (recordingDurationMs(rec) / 1000) : 0;
+      const aspect = rec.video.width / rec.video.height;
+      const startIdx = playIdxRef.current;
+      const wall0 = performance.now();
+      const file0 = rec.frames[startIdx]?.t ?? 0;
+      const step = () => {
+        if (stopped) return;
+        const r = playRef.current;
+        if (!r) return;
+        const target = file0 + (performance.now() - wall0) * playSpeed;
+        let last: PoseFrame | null = null;
+        while (playIdxRef.current < r.frames.length && r.frames[playIdxRef.current]!.t <= target) {
+          last = r.frames[playIdxRef.current]!;
+          handleFrame(last, aspect);
+          playIdxRef.current++;
+        }
+        if (last || draftRef.current) draw(last ?? frameRef.current);
+        if (playIdxRef.current >= r.frames.length) {
+          setNow(lastTRef.current ?? 0);
+          setSeatFrames(seatFramesRef.current);
+          setPlaying(false);
+          setNotice(`재생 끝: ${r.name}`);
+          return;
+        }
+        handle = requestAnimationFrame(step);
+      };
+      step();
+    }
 
-    // 화면 숫자는 0.5초마다 갱신. 기준 수집 시간이 지나면 시험 시작으로 넘어간다.
+    // 화면 숫자는 0.5초마다 갱신. 기준 수집 시간이 지나면 시험 시작으로 넘어간다 (실시간만).
     const timer = setInterval(() => {
       const f = frameRef.current;
       const ms = inferRef.current;
       const hist = historiesRef.current.get(graphSeatRef.current) ?? [];
       const last = hist[hist.length - 1];
-      const t = performance.now();
+      const t = lastTRef.current ?? 0;
       setNow(t);
       setSeatFrames(seatFramesRef.current);
       setStats({
-        fps: fpsRef.current.fps(),
-        inferMs: ms.length ? ms.reduce((a, b) => a + b, 0) / ms.length : 0,
+        // 재생은 녹화 파일의 프레임/초 (화면 갱신과 무관)
+        fps: live ? fpsRef.current.fps() : fileFps,
+        inferMs: live && ms.length ? ms.reduce((a, b) => a + b, 0) / ms.length : 0,
         people: f ? f.poses.map((p) => visibleCount(p, cfgRef.current)) : [],
-        videoSize: `${video.videoWidth} × ${video.videoHeight}`,
+        videoSize: `${frameSizeRef.w} × ${frameSizeRef.h}${live ? '' : ' (녹화)'}`,
         speeds: last?.speed ?? { head: null, leftArm: null, rightArm: null },
       });
       const ph = phaseRef.current;
-      if (ph.baselineStartT !== null && ph.examStartT === null && t - ph.baselineStartT >= cfgRef.current.baselineSec * 1000) {
+      if (live && ph.baselineStartT !== null && ph.examStartT === null && t - ph.baselineStartT >= cfgRef.current.baselineSec * 1000) {
         setPhase({ baselineStartT: ph.baselineStartT, examStartT: ph.baselineStartT + cfgRef.current.baselineSec * 1000 });
       }
     }, 500);
@@ -434,11 +578,12 @@ export function DevApp() {
     return () => {
       stopped = true;
       clearInterval(timer);
-      if (useRvfc) video.cancelVideoFrameCallback(handle);
-      else cancelAnimationFrame(handle);
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      if (live && 'cancelVideoFrameCallback' in video) video.cancelVideoFrameCallback(handle);
+      cancelAnimationFrame(handle);
+      // 재생을 멈추거나 끝나도 마지막 장면은 남긴다
+      if (live) ctx.clearRect(0, 0, canvas.width, canvas.height);
     };
-  }, [running, setPhase]);
+  }, [source, running, playing, playSpeed, frameSize, setPhase]);
 
   // 좌석·통로 그리기 (영상 위에서 끌기). 좌우 반전 표시면 x를 되돌려 영상 좌표로 바꾼다.
   const toVideo = (e: PointerEvent<HTMLDivElement>): Vec2 => {
@@ -476,19 +621,25 @@ export function DevApp() {
   const rel = (t: number) => ((t - (t0Ref.current ?? t)) / 1000).toFixed(1);
   const sec = (ms: number) => (ms / 1000).toFixed(1);
   const registeredIds = Object.keys(anchors);
-  const phaseName = phase.examStartT !== null ? 'exam' : phase.baselineStartT !== null ? 'baseline' : 'free';
+  // 재생에서는 파일에 시험 시작 시각이 미리 있으므로 지금 시각과 비교한다
+  const phaseName = phase.examStartT !== null && now >= phase.examStartT
+    ? 'exam'
+    : phase.baselineStartT !== null ? 'baseline' : 'free';
   const baselineLeft = phase.baselineStartT !== null
     ? Math.max(0, cfg.baselineSec - (now - phase.baselineStartT) / 1000)
     : cfg.baselineSec;
+  const inPlayback = source === 'playback';
+  const playPos = play ? `${sec(Math.max(0, now - (play.frames[0]?.t ?? 0)))} / ${sec(recordingDurationMs(play))}초` : '';
+  const canLabel = recording || inPlayback;
 
   return (
     <main style={{ fontFamily: 'system-ui, sans-serif', padding: 12, maxWidth: 1200, margin: '0 auto' }}>
-      <h1 style={{ fontSize: 20, margin: '4px 0 8px' }}>개발 빌드 · 좌석·기준 수집·의심 신호</h1>
+      <h1 style={{ fontSize: 20, margin: '4px 0 8px' }}>개발 빌드 · 좌석·기준 수집·의심 신호·녹화와 평가</h1>
 
       <section style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: 8 }}>
         <label>
           카메라{' '}
-          <select value={choice} onChange={(e) => {
+          <select value={choice} disabled={inPlayback} onChange={(e) => {
             const v = e.target.value;
             setChoice(v);
             if (v === 'facing:environment') setMirror(false);
@@ -503,7 +654,7 @@ export function DevApp() {
         </label>
         <label>
           해상도{' '}
-          <select value={resIdx} onChange={(e) => setResIdx(Number(e.target.value))}>
+          <select value={resIdx} disabled={inPlayback} onChange={(e) => setResIdx(Number(e.target.value))}>
             {RESOLUTIONS.map((r, i) => <option key={r.label} value={i}>{r.label}</option>)}
           </select>
         </label>
@@ -522,17 +673,19 @@ export function DevApp() {
         <label>
           <input type="checkbox" checked={mirror} onChange={(e) => setMirror(e.target.checked)} /> 좌우 반전 표시
         </label>
-        {running ? <button onClick={stop}>카메라 끄기</button> : <button onClick={() => void start()}>카메라 켜기</button>}
-        <button onClick={resetAnalysis}>분석 초기화</button>
+        {running
+          ? <button onClick={stop}>카메라 끄기</button>
+          : <button onClick={() => { if (inPlayback) closePlayback(); void start(); }}>카메라 켜기</button>}
+        <button onClick={resetAnalysis} disabled={inPlayback}>분석 초기화</button>
       </section>
 
       {error && <p style={{ color: '#c00' }}>{error}</p>}
 
       <section style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 16px', fontVariantNumeric: 'tabular-nums', marginBottom: 8 }}>
-        <strong data-testid="fps">처리 FPS {stats.fps.toFixed(1)}</strong>
-        <span>추론 {stats.inferMs.toFixed(1)} ms</span>
+        <strong data-testid="fps">{inPlayback ? '녹화 FPS' : '처리 FPS'} {stats.fps.toFixed(1)}</strong>
+        {!inPlayback && <span>추론 {stats.inferMs.toFixed(1)} ms</span>}
         <span>영상 {stats.videoSize}</span>
-        <span>{modelInfo}</span>
+        {!inPlayback && <span>{modelInfo}</span>}
         <span>
           인식 {stats.people.length}명
           {stats.people.map((n, i) => (
@@ -541,31 +694,73 @@ export function DevApp() {
         </span>
       </section>
 
+      {/* 녹화·재생·정답 표시 */}
+      <section style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: 8, padding: 8, background: '#f7f2f2', borderRadius: 6 }}>
+        {!inPlayback && (
+          <>
+            <label style={{ fontSize: 13 }}>
+              녹화 메모{' '}
+              <input type="text" value={recNote} onChange={(e) => setRecNote(e.target.value)} placeholder="예: 안경 만지기, 2m, 기준 수집 포함" style={{ width: 240 }} />
+            </label>
+            {recording
+              ? <button onClick={stopRecording} style={{ fontWeight: 600, color: '#c00' }}>● 녹화 끝 (좌표 JSON 저장)</button>
+              : <button onClick={startRecording} disabled={!running}>녹화 시작 (좌표만)</button>}
+          </>
+        )}
+        {inPlayback && play && (
+          <>
+            <strong style={{ fontSize: 14 }}>재생 중: {play.name}</strong>
+            <span style={{ fontVariantNumeric: 'tabular-nums' }}>{playPos}</span>
+            <label style={{ fontSize: 13 }}>
+              속도{' '}
+              <select value={playSpeed} onChange={(e) => setPlaySpeed(Number(e.target.value))}>
+                {PLAY_SPEEDS.map((s) => <option key={s} value={s}>{s}배</option>)}
+              </select>
+            </label>
+            {playing && <button onClick={() => setPlaying(false)}>일시 정지</button>}
+            {!playing && playIdxRef.current < play.frames.length && <button onClick={() => setPlaying(true)}>계속</button>}
+            {!playing && playIdxRef.current >= play.frames.length && <span>재생 끝</span>}
+            <button onClick={() => startPlayback(play)}>처음부터</button>
+            <button onClick={closePlayback}>재생 닫기</button>
+          </>
+        )}
+        <span style={{ fontSize: 13, color: canLabel ? undefined : '#999' }}>
+          정답 표시: <kbd>Space</kbd>로 시작, 다시 <kbd>Space</kbd>로 끝 (좌석 = 아래 표에서 고른 좌석 {graphSeat}) · 정답 {labelCount}개
+        </span>
+        {openLabel && (
+          <strong style={{ color: '#fff', background: '#c00', padding: '2px 8px', borderRadius: 4 }}>
+            정답 구간 표시 중 ({openLabel.seatId}, {sec(Math.max(0, now - openLabel.startT))}초)
+          </strong>
+        )}
+      </section>
+
       {/* 좌석·등록·기준 수집 */}
       <section style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: 8, padding: 8, background: '#f3f6fa', borderRadius: 6 }}>
         <span style={{ fontSize: 13 }}>그리기:</span>
         {(['none', 'seat', 'zone'] as const).map((m) => (
           <label key={m} style={{ fontSize: 13 }}>
-            <input type="radio" checked={drawMode === m} onChange={() => setDrawMode(m)} />
+            <input type="radio" checked={drawMode === m} disabled={inPlayback} onChange={() => setDrawMode(m)} />
             {m === 'none' ? '끄기' : m === 'seat' ? '좌석 영역' : '통로(제외 영역)'}
           </label>
         ))}
-        <button onClick={() => setSeatAreas((p) => p.slice(0, -1))} disabled={!seatAreas.length}>마지막 좌석 지우기</button>
-        <button onClick={() => setZones((p) => p.slice(0, -1))} disabled={!zones.length}>마지막 통로 지우기</button>
+        <button onClick={() => setSeatAreas((p) => p.slice(0, -1))} disabled={inPlayback || !seatAreas.length}>마지막 좌석 지우기</button>
+        <button onClick={() => setZones((p) => p.slice(0, -1))} disabled={inPlayback || !zones.length}>마지막 통로 지우기</button>
         <span style={{ width: 12 }} />
         <button onClick={() => register()} disabled={!running}>등록(승인)</button>
-        <button onClick={unregister} disabled={!registeredIds.length}>등록 해제</button>
+        <button onClick={unregister} disabled={inPlayback || !registeredIds.length}>등록 해제</button>
         <span style={{ width: 12 }} />
         <button onClick={startBaseline} disabled={!running || phaseName === 'baseline'}>
           기준 수집 시작 ({cfg.baselineSec}초)
         </button>
-        <button onClick={startExam} disabled={phaseName !== 'baseline'}>지금 시험 시작</button>
+        <button onClick={startExam} disabled={!running || phaseName !== 'baseline'}>지금 시험 시작</button>
         <strong style={{ fontSize: 14 }}>
           {phaseName === 'free' && '자유 관찰 (기준 수집 전: 모든 동작을 시험 중처럼 계산, 버릇 제외 없음)'}
-          {phaseName === 'baseline' && `기준 수집 중 · 남은 ${baselineLeft.toFixed(0)}초 (시험지 배부 전 평소 움직임)`}
-          {phaseName === 'exam' && `시험 중 · ${sec(now - phase.examStartT!)}초 · 기준 동작 ${split.baseline.length}개`}
+          {phaseName === 'baseline' && (inPlayback
+            ? `기준 수집 구간 · 시험 시작까지 ${sec(Math.max(0, (phase.examStartT ?? now) - now))}초`
+            : `기준 수집 중 · 남은 ${baselineLeft.toFixed(0)}초 (시험지 배부 전 평소 움직임)`)}
+          {phaseName === 'exam' && `시험 중 · ${sec(Math.max(0, now - phase.examStartT!))}초 · 기준 동작 ${split.baseline.length}개`}
         </strong>
-        {phaseName === 'baseline' && (
+        {phaseName === 'baseline' && !inPlayback && (
           <progress value={cfg.baselineSec - baselineLeft} max={cfg.baselineSec} style={{ width: 160 }} />
         )}
       </section>
@@ -578,28 +773,30 @@ export function DevApp() {
             onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp}
             style={{
               position: 'relative', background: '#111', transform: mirror ? 'scaleX(-1)' : undefined, lineHeight: 0,
+              aspectRatio: `${frameSize.w} / ${frameSize.h}`,
               cursor: drawMode === 'none' ? undefined : 'crosshair', touchAction: drawMode === 'none' ? undefined : 'none',
             }}
           >
-            <video ref={videoRef} muted playsInline style={{ width: '100%', height: 'auto', display: 'block' }} />
+            <video ref={videoRef} muted playsInline style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', visibility: inPlayback ? 'hidden' : undefined }} />
             <canvas ref={canvasRef} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%' }} />
           </div>
           <p style={{ fontSize: 13, color: '#666' }}>
             관절 {nJoints}개, 축 {axisCount(cfg)}개 · 흐린 점은 visibility {cfg.visibilityMin} 미만 · 흰 네모 = 좌석에서 따라가는 사람
             · 점선 좌석 = 미등록 또는 안 보임 · 주황 = 의심 신호 · 영상은 저장하지 않음
             {seatAreas.length === 0 && ' · 좌석을 그리지 않으면 화면 전체가 seat-1'}
+            {inPlayback && ' · 재생 중에는 영상 없이 좌표만 그린다'}
           </p>
 
           <table style={{ fontSize: 13, borderCollapse: 'collapse', width: '100%', fontVariantNumeric: 'tabular-nums' }}>
             <thead>
               <tr style={{ textAlign: 'left', borderBottom: '1px solid #ccc' }}>
-                <th>좌석</th><th>등록</th><th>상태</th><th>가림 시간</th><th>그래프</th>
+                <th>좌석</th><th>등록</th><th>상태</th><th>가림 시간</th><th>선택 (그래프·정답)</th>
               </tr>
             </thead>
             <tbody>
               {seats.map((s) => {
                 const f = seatFrames.find((x) => x.seatId === s.id);
-                const hidden = monitorsRef.current.get(s.id)?.hiddenSince ?? null;
+                const hidden = analyzerRef.current.hiddenSince(s.id);
                 return (
                   <tr key={s.id}>
                     <td>{s.id}</td>
@@ -636,7 +833,8 @@ export function DevApp() {
           </table>
           <p style={{ fontSize: 12, color: '#666', margin: '2px 0' }}>
             시각은 시험 시작 기준 (자유 관찰에서는 분석 시작 기준). 제외된 묶음은 오른쪽 표의 결과 칸에
-            {' '}{Object.values(REASON_TEXT).join(' / ')}로 표시한다.
+            {' '}{Object.values(REASON_TEXT).join(' / ')}로 표시한다. 이 표는 지금까지 전체를 보고 다시 계산한 결과이고,
+            평가 표는 신호가 처음 난 시각 기준이다.
           </p>
         </div>
 
@@ -693,6 +891,8 @@ export function DevApp() {
           />
         </div>
       </div>
+
+      <EvalPanel files={files} setFiles={setFiles} cfg={cfg} onPlay={startPlayback} playingName={inPlayback ? play?.name ?? null : null} />
 
       <Sliders cfg={cfg} onChange={setCfg} />
 

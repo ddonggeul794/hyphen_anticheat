@@ -51,6 +51,9 @@ export const config = {
     standRise: 0.6, // 초기 추정
   },
 
+  // 평가 (개발 빌드, SPEC 4장): 정답 구간 앞뒤로 이 시간 안에 같은 좌석 신호가 있으면 감지, 정답 구간 밖에서 새로 난 신호는 오탐
+  eval: { toleranceSec: 2 },
+
   // 특징값 계산에 쓰는 관절의 역할. 값은 모두 landmarks 안에 있어야 한다.
   // HandLandmarker를 켜면 leftIndex/rightIndex가 손 모델의 검지 끝으로 바뀐다.
   roles: {
