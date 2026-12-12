@@ -11,6 +11,8 @@ export type CameraCommand =
   /** 감독관 화면에서 그린 좌석·통로 (승인 전). rev: 감독관 화면이 고친 차례 번호 */
   | { cmd: 'setup'; rev: number; seats: SeatArea[]; zones: Rect[] }
   | { cmd: 'register'; reqId: number }
+  /** 좌석 자동 찾기: 지금 보이는 사람으로 좌석 영역을 만들어 답한다 (반영은 감독관 화면이 setup으로 다시 보냄) */
+  | { cmd: 'autoSeats'; reqId: number }
   | { cmd: 'registerSeat'; reqId: number; seatId: string }
   | { cmd: 'startBaseline' }
   | { cmd: 'startExam' }
@@ -32,7 +34,7 @@ export type CameraReportBody =
   | NodeEvent
   /** rev: 마지막으로 반영한 감독관 화면의 좌석 고침 번호 (그보다 오래된 보고로 감독관 화면의 새 좌석을 덮지 않게) */
   | { type: 'setup'; rev: number; seats: SeatArea[]; zones: Rect[]; size: { w: number; h: number }; model: string; name: string; cameraOpen: boolean }
-  | { type: 'reply'; reqId: number; ok: boolean; ids?: string[] }
+  | { type: 'reply'; reqId: number; ok: boolean; ids?: string[]; seats?: SeatArea[] }
   /** 실시간 영상 연결 제안 (카메라 기기의 SDP offer) 또는 실패 */
   | { type: 'rtc'; sid: string; sdp: string }
   | { type: 'live_error'; sid: string; reason: string };

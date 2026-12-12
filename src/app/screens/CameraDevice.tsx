@@ -5,6 +5,7 @@ import { RELAY_ERROR_TEXT, RelayClient, relayUrl, setRelayUrl, wakeRelay, type R
 import { CameraNode, type NodeEvent } from '../CameraNode';
 import { CameraView } from '../components/CameraView';
 import { InstallCard } from '../components/InstallCard';
+import { DIRECTIONS } from '../cameras';
 import { LiveSender } from '../live';
 import { mustDeliver, type CameraCommand, type CameraReport, type CameraReportBody } from '../protocol';
 import { seatLabel } from './Setup';
@@ -113,6 +114,11 @@ export function CameraDevice({ onBack }: { onBack: () => void }) {
         report({ type: 'reply', reqId: c.reqId, ok: ids.length > 0, ids });
         break;
       }
+      case 'autoSeats': {
+        if (!n || !live.current.cameraOpen || live.current.registered) return report({ type: 'reply', reqId: c.reqId, ok: false });
+        report({ type: 'reply', reqId: c.reqId, ok: true, seats: n.autoSeats() });
+        break;
+      }
       case 'registerSeat': {
         const ok = !!n && n.registerSeat(c.seatId);
         if (ok) setRegistered((r) => (r && !r.includes(c.seatId) ? [...r, c.seatId] : r));
@@ -193,7 +199,7 @@ export function CameraDevice({ onBack }: { onBack: () => void }) {
     }, url);
     relayRef.current = relay;
     void wakeRelay(url);
-    relay.join(code.trim(), name.trim() || '카메라');
+    relay.join(code.trim(), name);
   };
 
   const openCamera = async () => {
@@ -267,7 +273,11 @@ export function CameraDevice({ onBack }: { onBack: () => void }) {
               <input value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))} inputMode="numeric"
                 style={{ fontSize: 28, letterSpacing: 6, width: 200 }} placeholder="000000" autoFocus />
             </label>
-            <label className="field">방향 이름<input value={name} onChange={(e) => setName(e.target.value)} style={{ width: 120 }} /></label>
+            <label className="field">카메라 방향
+              <div className="row" role="group" aria-label="카메라 방향">
+                {DIRECTIONS.map((d) => <button key={d} type="button" className={name === d ? 'on' : ''} onClick={() => setName(d)}>{d}</button>)}
+              </div>
+            </label>
             <button className="primary" style={{ alignSelf: 'end' }} disabled={code.length !== 6 || relayState === 'connecting'} onClick={connect}>
               {relayState === 'connecting' ? '연결 중…' : '연결'}
             </button>
@@ -333,6 +343,7 @@ export function CameraDevice({ onBack }: { onBack: () => void }) {
             )}
             <div className="row" style={{ marginTop: 8 }}>
               {!locked && <>
+                <button onClick={() => { const found = nodeRef.current?.autoSeats() ?? []; if (found.length) setSeats(found); }}>좌석 자동으로 찾기</button>
                 <button className={tool === 'seat' ? 'on' : ''} onClick={() => setTool('seat')}>영역 그리기</button>
                 <button className={tool === 'zone' ? 'on' : ''} onClick={() => setTool('zone')}>통로 지정</button>
                 <button className={tool === 'move' ? 'on' : ''} onClick={() => setTool('move')}>자리 이동 조정</button>
@@ -347,7 +358,7 @@ export function CameraDevice({ onBack }: { onBack: () => void }) {
             <strong>3. 좌석 영역</strong>
             {locked
               ? <p className="muted" style={{ margin: 0 }}>감독관이 승인해 좌석 영역이 잠겼습니다. 카메라를 움직이지 마세요.</p>
-              : <p className="muted" style={{ margin: 0 }}>좌석 영역은 감독관 화면(인식 확인)에서 이 카메라 영상을 보며 그립니다. 여기서 직접 그려도 되고, 어느 쪽에서 그려도 양쪽에 같이 보입니다.</p>}
+              : <p className="muted" style={{ margin: 0 }}>좌석은 감독관 화면(인식 확인)에서 자동으로 찾습니다. 못 찾으면 감독관 화면이나 여기서 직접 그립니다. 어느 쪽에서 고쳐도 양쪽에 같이 보입니다.</p>}
             <div className="muted">인식 {status?.inSeats ?? 0}명 · 화면 전체 {status?.people ?? 0}명</div>
             <table className="seatlist">
               <tbody>

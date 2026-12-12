@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { config, landmarkIndices } from '../../engine/config';
 import type { Rect, SeatArea } from '../../engine/seats';
 import { RESOLUTIONS, type CameraChoice } from '../../shared/camera';
-import { camNoOfSeat, seatLabel, seatPrefix } from '../cameras';
+import { camNoOfSeat, DIRECTIONS, seatLabel, seatPrefix } from '../cameras';
 import { RemoteLiveView } from '../components/RemoteLiveView';
 import type { LiveState } from '../live';
 import type { CameraNode, SeatStatus } from '../CameraNode';
@@ -178,7 +178,7 @@ export function CameraConnect({
           </details>
           <p className="muted" style={{ margin: '6px 0 0' }}>
             카메라로 쓸 휴대폰·태블릿에서 이 앱 주소를 열고 [이 기기를 카메라로 쓰기] → 코드를 입력합니다. 같은 코드로 최대 {config.maxCameras}대까지 붙일 수 있고,
-            카메라마다 그 기기 화면에서 맡을 좌석 영역을 그립니다. 평소에는 의심 신호와 좌석 상태만 오고, 영상은 [실시간 영상]을 누른 동안에만 두 기기가 직접 연결해 보여줍니다 (저장 안 함).
+            카메라 방향(정면·후면)을 고르고 카메라를 열면, 좌석은 다음 화면에서 자동으로 찾습니다. 평소에는 의심 신호와 좌석 상태만 오고, 영상은 [실시간 영상]을 누른 동안에만 두 기기가 직접 연결해 보여줍니다 (저장 안 함).
           </p>
         </div>
 
@@ -221,7 +221,11 @@ export function CameraConnect({
                 {RESOLUTIONS.map((r, i) => <option key={r.label} value={i}>{r.label}</option>)}
               </select>
             </label>
-            <label className="field">방향 이름<input value={direction} onChange={(e) => setDirection(e.target.value)} style={{ width: 120 }} /></label>
+            <label className="field">카메라 방향
+              <div className="row" role="group" aria-label="카메라 방향">
+                {DIRECTIONS.map((d) => <button key={d} type="button" className={direction === d ? 'on' : ''} onClick={() => setDirection(d)}>{d}</button>)}
+              </div>
+            </label>
             <button className="primary" disabled={remotes.length > 0} onClick={() => onConnect(choice, res)} style={{ alignSelf: 'end' }}>{localConnected ? '다시 연결' : '이 기기 카메라 연결'}</button>
           </div>
           {remotes.length > 0 && <p className="muted">다른 기기 카메라가 연결돼 있어 쓸 수 없습니다. 이 기기 카메라는 다른 기기 없이 한 대로 진행할 때만 씁니다.</p>}
@@ -240,9 +244,11 @@ export function CameraConnect({
 type Tool = 'none' | 'seat' | 'zone' | 'move';
 
 export function Approve({
-  node, cameras, onCameraSetup, openLive, info, seats, setSeats, zones, setZones, status, onApprove,
+  node, cameras, onCameraSetup, onAutoSeats, openLive, info, seats, setSeats, zones, setZones, status, onApprove,
 }: {
   onCameraSetup: (cameraId: string, seats: SeatArea[], zones: Rect[]) => void;
+  /** 좌석 자동 찾기 (null = 이 기기 카메라). 찾은 사람 수 */
+  onAutoSeats: (cameraId: string | null) => Promise<number>;
   openLive: (cameraId: string, onState: (s: LiveState) => void) => () => void;
   /** 같은 기기 카메라면 영상 위에서 그린다. 다른 기기 카메라면(null) 그 기기에서 그린 좌석 배치만 보인다 */
   node: CameraNode | null;
@@ -258,11 +264,31 @@ export function Approve({
 }) {
   const [busy, setBusy] = useState(false);
   const [approveErr, setApproveErr] = useState<string | null>(null);
-  const [tool, setTool] = useState<Tool>('seat');
+  const [tool, setTool] = useState<Tool>('none');
+  const [autoMsg, setAutoMsg] = useState<Record<string, string>>({});
+  const [manual, setManual] = useState(false);
   const [moveSeat, setMoveSeat] = useState<string | null>(null);
   const [mirror, setMirror] = useState(false);
   const [camSel, setCamSel] = useState<string | null>(cameras[0]?.cameraId ?? null);
   const cam = cameras.find((c) => c.cameraId === camSel) ?? cameras[0] ?? null;
+
+  // 좌석 자동 찾기: 카메라마다 앉은 사람으로 좌석을 만든다. 못 찾으면 감독관이 직접 그린다
+  const runAuto = async (cameraId: string | null, label: string) => {
+    const key = cameraId ?? 'local';
+    setAutoMsg((m) => ({ ...m, [key]: `${label}: 찾는 중…` }));
+    const n = await onAutoSeats(cameraId);
+    setAutoMsg((m) => ({ ...m, [key]: n ? `${label}: ${n}명을 찾아 좌석을 만들었습니다.` : `${label}: 앉은 사람을 찾지 못했습니다. 카메라 방향을 확인하거나 직접 그리세요.` }));
+    if (!n) setManual(true);
+  };
+  const autoKey = cam?.cameraId ?? 'local';
+  // 처음 들어오면 좌석이 없는 카메라는 자동으로 찾는다 (카메라가 사람을 볼 시간을 조금 준다)
+  useEffect(() => {
+    const t = setTimeout(() => {
+      if (node && seats.length === 0) void runAuto(null, '이 기기 카메라');
+      for (const c of cameras) if (c.seats.length === 0) void runAuto(c.cameraId, `카메라 ${c.camNo}`);
+    }, 1500);
+    return () => clearTimeout(t);
+  }, []);
   const nJoints = landmarkIndices().length;
   const st = (id: string) => status?.seats.find((s) => s.seatId === id);
   const partial = seats.filter((s) => (st(s.id)?.joints ?? 0) > 0 && (st(s.id)?.joints ?? 0) < nJoints).map((s) => s.id);
@@ -324,14 +350,21 @@ export function Approve({
             </div>
             <RemoteLiveView key={cam.cameraId} cam={cam} open={openLive} registered={[]} flagged={moveSeat ? [moveSeat] : []} hidden={[]} draw={drawProp} title={false} />
           </>) : <p className="muted">연결된 카메라가 없습니다.</p>}
-          {tools}
-          <p className="muted">
+          <div className="row" style={{ marginTop: 8 }}>
+            <button className="primary" onClick={() => void runAuto(node ? null : cam?.cameraId ?? null, node ? '이 기기 카메라' : `카메라 ${cam?.camNo ?? ''}`)}>
+              {curSeats.length ? '좌석 자동으로 다시 찾기' : '좌석 자동으로 찾기'}
+            </button>
+            <label className="muted"><input type="checkbox" checked={manual} onChange={(e) => { setManual(e.target.checked); if (!e.target.checked) setTool('none'); }} /> 직접 그리기 (자동으로 못 찾았거나 고칠 때)</label>
+          </div>
+          {autoMsg[autoKey] && <p className="muted" style={{ margin: '6px 0 0' }}>{autoMsg[autoKey]}</p>}
+          {manual && tools}
+          {manual && <p className="muted">
             {tool === 'seat' && '영상 위를 끌어 좌석 영역을 그립니다. 학생의 양 어깨 중점이 영역 안에 있으면 그 좌석입니다.'}
             {tool === 'zone' && '통로를 끌어 지정합니다. 통로 안의 사람은 분석하지 않습니다.'}
             {tool === 'move' && (moveSeat ? `${seatLabel(moveSeat)} 영역을 다시 그리세요.` : '배치표와 다른 자리에 앉은 경우: 오른쪽 목록에서 좌석을 고르고 실제 자리에 영역을 다시 그립니다.')}
             {tool === 'none' && '그리기 꺼짐.'}
-            {!node && ' 다른 기기 카메라 영상은 이 화면에 있는 동안만 직접 연결해 보여주고 저장하지 않습니다 (열람 기록이 남음). 그린 영역은 그 카메라 기기로 보내집니다.'}
-          </p>
+          </p>}
+          {!node && <p className="muted" style={{ margin: 0 }}>다른 기기 카메라 영상은 이 화면에 있는 동안만 직접 연결해 보여주고 저장하지 않습니다 (열람 기록이 남음). 좌석 영역은 그 카메라 기기로 보내집니다.</p>}
         </div>
         <div className="panel stack" style={{ alignContent: 'start' }}>
           <div>

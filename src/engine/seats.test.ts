@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { config, mergeConfig } from './config';
-import { matchSeats, rectFromPoints, registerSeats, seatOf, shoulderCenter, type SeatArea } from './seats';
+import { autoSeats, matchSeats, rectFromPoints, registerSeats, seatOf, shoulderCenter, type Rect, type SeatArea } from './seats';
 import type { Pose } from './types';
 
 /** 어깨 중점 (cx, cy), 어깨너비 w인 사람 */
@@ -105,5 +105,28 @@ describe('측면 카메라: 먼 쪽 어깨가 가려짐', () => {
     const seats: SeatArea[] = [{ id: 'A', rect: { x: 0, y: 0, w: 1, h: 1 } }];
     expect(seatOf(half, seats, [], config)).toBe('A');
     expect(seatOf(gone, seats, [], config)).toBeNull();
+  });
+});
+
+describe('좌석 자동 찾기', () => {
+  it('사람마다 좌석을 만들고, 위 줄부터 왼쪽부터 번호를 매기고, 이웃과 겹치지 않는다', async () => {
+    const { pose, REST } = await import('./testFrames');
+    // REST를 옮겨 2×2로 앉힌다 (뒤 줄 = 위쪽)
+    const at = (dx: number, dy: number) => pose(Object.fromEntries(Object.entries(REST).map(([k, p]) => [k, { x: p.x + dx, y: p.y + dy }])), 0, 0);
+    const poses = [at(0.25, 0.25), at(-0.25, 0.25), at(0.25, -0.2), at(-0.25, -0.2)];
+    const seats = autoSeats(poses, [], 4 / 3, config);
+    expect(seats.map((s) => s.id)).toEqual(['seat-1', 'seat-2', 'seat-3', 'seat-4']);
+    // 각 사람은 자기 좌석에 매칭된다: 위 줄 왼쪽이 seat-1
+    expect(seatOf(poses[3]!, seats, [], config)).toBe('seat-1');
+    expect(seatOf(poses[2]!, seats, [], config)).toBe('seat-2');
+    expect(seatOf(poses[1]!, seats, [], config)).toBe('seat-3');
+    expect(seatOf(poses[0]!, seats, [], config)).toBe('seat-4');
+    const overlap = (a: Rect, b: Rect) => a.x < b.x + b.w - 1e-9 && b.x < a.x + a.w - 1e-9 && a.y < b.y + b.h - 1e-9 && b.y < a.y + a.h - 1e-9;
+    for (const a of seats) for (const b of seats) if (a !== b) expect(overlap(a.rect, b.rect)).toBe(false);
+  });
+
+  it('통로 안의 사람은 좌석을 만들지 않는다', async () => {
+    const { pose, REST } = await import('./testFrames');
+    expect(autoSeats([pose(REST, 0, 0)], [{ x: 0, y: 0, w: 1, h: 1 }], 4 / 3, config)).toEqual([]);
   });
 });

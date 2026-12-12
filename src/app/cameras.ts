@@ -4,6 +4,9 @@
 
 import type { NodeEvent, SeatStatus } from './CameraNode';
 
+/** 카메라 방향 (교실 앞에서 학생을 보면 정면, 뒤에서 보면 후면). 화면에서 골라 쓴다 */
+export const DIRECTIONS = ['정면', '후면'] as const;
+
 /** 카메라 번호(1부터) → 좌석 id 앞에 붙는 글자 */
 export const seatPrefix = (camNo: number): string => (camNo <= 1 ? '' : `c${camNo}:`);
 

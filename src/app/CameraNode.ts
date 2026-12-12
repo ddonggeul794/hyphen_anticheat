@@ -4,7 +4,7 @@
 
 import { config, landmarkIndices, type Config } from '../engine/config';
 import { createPoseDetector, isVisible, type PoseDetector } from '../engine/pose';
-import { registerSeats, type SeatFrame } from '../engine/seats';
+import { autoSeats, registerSeats, type SeatArea, type SeatFrame } from '../engine/seats';
 import { SessionAnalyzer, splitByPhase, type EmittedSegment, type PresenceEvent, type SeatMode, type SessionSetup } from '../engine/session';
 import { SignalEngine } from '../engine/signals';
 import type { PoseFrame, Signal } from '../engine/types';
@@ -90,6 +90,12 @@ export class CameraNode {
 
   setSetup(s: SessionSetup): void {
     this.analyzer.setSetup(s);
+  }
+
+  /** 좌석 자동 찾기: 지금 보이는 사람마다 좌석 영역을 만든다 (통로는 지금 설정 그대로) */
+  autoSeats(): SeatArea[] {
+    const f = this.lastFrame;
+    return f ? autoSeats(f.poses, this.analyzer.currentSetup.zones, this.aspect, this.c) : [];
   }
 
   /** 승인: 지금 좌석에 앉은 사람을 등록한다. 등록된 좌석 id 목록 */

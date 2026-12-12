@@ -186,6 +186,21 @@ function Supervisor({ onCameraMode }: { onCameraMode: () => void }) {
     link().get(cameraId)?.setSetup(seats, zones);
   };
 
+  /** 좌석 자동 찾기: 카메라 하나(null이면 이 기기 카메라)에서 지금 앉은 사람마다 좌석을 만든다. 찾은 수 */
+  const autoSeatsFor = async (cameraId: string | null): Promise<number> => {
+    if (approvedRef.current) return 0;
+    if (cameraId === null) {
+      const l = link().list().find((x) => x.kind === 'local');
+      const found = l ? await l.autoSeats() : [];
+      if (found.length) setSeats(found);
+      return found.length;
+    }
+    const found = (await link().get(cameraId)?.autoSeats()) ?? [];
+    const cam = remotesRef.current.find((r) => r.cameraId === cameraId);
+    if (found.length && cam) setCameraSetup(cameraId, found, cam.zones);
+    return found.length;
+  };
+
   /** 좌석을 그리려고 연 실시간 영상: 시험 중 열람과 같이 기록을 남긴다 */
   const openSetupLive = (cameraId: string, onState: (s: LiveState) => void): (() => void) => {
     const cam = remotesRef.current.find((r) => r.cameraId === cameraId);
@@ -496,7 +511,7 @@ function Supervisor({ onCameraMode }: { onCameraMode: () => void }) {
     );
   }
   if (screen === 'approve') {
-    return <Approve node={link().node} cameras={remotes} onCameraSetup={setCameraSetup} openLive={openSetupLive} info={info} seats={seats} setSeats={setSeats} zones={zones} setZones={setZones} status={status} onApprove={approve} />;
+    return <Approve node={link().node} cameras={remotes} onCameraSetup={setCameraSetup} onAutoSeats={autoSeatsFor} openLive={openSetupLive} info={info} seats={seats} setSeats={setSeats} zones={zones} setZones={setZones} status={status} onApprove={approve} />;
   }
   // 다른 기기 카메라와 연결이 끊겼으면 기준 수집·시험 중 화면 위에 알린다
   const offCams = remotes.filter((r) => !r.on);

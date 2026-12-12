@@ -20,6 +20,8 @@ export interface CameraLink {
   register(): Promise<string[]>;
   /** 지각 입실 등록 */
   registerSeat(seatId: string): Promise<boolean>;
+  /** 좌석 자동 찾기 (좌석 id에 카메라 번호가 붙어 있음) */
+  autoSeats(): Promise<SeatArea[]>;
   startBaseline(): void;
   startExam(): void;
   setMode(seatId: string, mode: SeatMode): void;
@@ -37,6 +39,7 @@ export class LocalLink implements CameraLink {
   setSetup(seats: SeatArea[], zones: Rect[]) { this.node.setSetup({ seats, zones, anchors: {} }); }
   register() { return Promise.resolve(this.node.register()); }
   registerSeat(seatId: string) { return Promise.resolve(this.node.registerSeat(seatId)); }
+  autoSeats() { return Promise.resolve(this.node.autoSeats()); }
   startBaseline() { this.node.startBaseline(performance.now()); }
   startExam() { this.node.startExam(performance.now()); }
   setMode(seatId: string, mode: SeatMode) { this.node.setMode(seatId, mode); }
@@ -71,7 +74,7 @@ export class RemoteLink implements CameraLink {
   readonly kind = 'remote';
   readonly node = null;
   private reqId = 0;
-  private waiting = new Map<number, (r: { ok: boolean; ids?: string[] }) => void>();
+  private waiting = new Map<number, (r: { ok: boolean; ids?: string[]; seats?: SeatArea[] }) => void>();
   readonly sync = new ClockSync();
 
   /** relay: 지금 쓰는 중계 연결 (방을 새로 만들면 바뀐다). prefix: 이 카메라 좌석 id 앞에 붙일 글자 (cameras.ts) */
@@ -115,7 +118,7 @@ export class RemoteLink implements CameraLink {
   }
 
   /** 답을 기다리는 명령. 연결이 끊겨 있으면 다시 연결될 때까지 기다리지 않고 timeoutMs 뒤 실패로 본다 */
-  private ask(make: (reqId: number) => CameraCommand, timeoutMs = 8000): Promise<{ ok: boolean; ids?: string[] }> {
+  private ask(make: (reqId: number) => CameraCommand, timeoutMs = 8000): Promise<{ ok: boolean; ids?: string[]; seats?: SeatArea[] }> {
     const reqId = ++this.reqId;
     return new Promise((resolve) => {
       this.waiting.set(reqId, resolve);
@@ -138,6 +141,10 @@ export class RemoteLink implements CameraLink {
   }
   async registerSeat(seatId: string) {
     return (await this.ask((reqId) => ({ cmd: 'registerSeat', reqId, seatId: this.l(seatId) }))).ok;
+  }
+  async autoSeats() {
+    const r = await this.ask((reqId) => ({ cmd: 'autoSeats', reqId }));
+    return r.ok ? (r.seats ?? []).map((s) => ({ ...s, id: this.g(s.id) })) : [];
   }
   startBaseline() { this.send({ cmd: 'startBaseline' }); }
   startExam() { this.send({ cmd: 'startExam' }); }
@@ -179,6 +186,9 @@ export class MultiLink implements CameraLink {
   }
   async registerSeat(seatId: string) {
     return (await this.owner(seatId)?.registerSeat(seatId)) ?? false;
+  }
+  async autoSeats() {
+    return (await Promise.all(this.links.map((l) => l.autoSeats()))).flat();
   }
   startBaseline() { this.links.forEach((l) => l.startBaseline()); }
   startExam() { this.links.forEach((l) => l.startExam()); }
