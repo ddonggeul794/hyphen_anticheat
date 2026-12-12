@@ -109,7 +109,10 @@ function Supervisor({ onCameraMode }: { onCameraMode: () => void }) {
     if (e.type === 'presence') {
       const { seatId, kind, t } = e.event;
       if (kind === 'left') addLog({ kind: 'seat', code: 'left', seatId, text: '자리 비움 (예외 처리 없이 자리를 떠남)' }, t);
-      else addLog({ kind: 'seat', code: 'returned', seatId, text: '자리로 돌아옴 · 자동 연결, 복귀 확인 필요' }, t);
+      else if (kind === 'registered') {
+        setRegistered((r) => (r.includes(seatId) ? r : [...r, seatId]));
+        addLog({ kind: 'seat', code: 'auto_register', seatId, text: `승인 때 안 보였던 학생이 ${config.autoRegisterSec}초 이상 보여 감시 시작 (자동 등록)` }, t);
+      } else addLog({ kind: 'seat', code: 'returned', seatId, text: '자리로 돌아옴 · 자동 연결, 복귀 확인 필요' }, t);
       return;
     }
     const s = e.signal;

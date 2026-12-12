@@ -63,6 +63,7 @@ export async function createPoseDetector(opts: {
       baseOptions: { modelAssetPath: `${opts.baseUrl}models/${model}`, delegate },
       runningMode: 'VIDEO',
       numPoses: c.numPoses,
+      ...c.detection,
       outputSegmentationMasks: false,
     });
 

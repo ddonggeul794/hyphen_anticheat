@@ -68,6 +68,20 @@ describe('SessionAnalyzer 자리 비움·가림', () => {
     expect(r.presence[0]!.t).toBeCloseTo(40_000, -3); // 37초 + returnSec 3초
   });
 
+  it('승인 때 못 찾은 좌석에 사람이 계속 앉아 있으면 자동 등록한다 (시험 중만)', () => {
+    // 좌석 A는 등록, 좌석 B(오른쪽 칸)는 미등록. 사람은 B 영역 안에 앉아 있다
+    const B = { id: 'B', rect: { x: 0.2, y: 0.2, w: 0.6, h: 0.7 } };
+    const A = { id: 'A', rect: { x: 0, y: 0, w: 0.1, h: 0.1 } };
+    const a = new SessionAnalyzer({ seats: [A, B], zones: [], anchors: { A: { center: { x: 0.05, y: 0.05 }, width: 0.2 } } }, config);
+    a.phase = { baselineStartT: 0, examStartT: 0 };
+    const r = run(a, 8, (_s, i) => sitting(i));
+    expect(r.presence.map((e) => e.kind)).toEqual(['registered']);
+    expect(r.presence[0]!.t).toBeCloseTo(config.autoRegisterSec * 1000, -3);
+    // 시험 시작 전이면 등록하지 않는다
+    const b = new SessionAnalyzer({ seats: [A, B], zones: [], anchors: { A: { center: { x: 0.05, y: 0.05 }, width: 0.2 } } }, config);
+    expect(run(b, 8, (_s, i) => sitting(i)).presence).toHaveLength(0);
+  });
+
   it('앉은 채로 안 보이면(가림) 자리 비움이 아니라 가림 경보', () => {
     const a = examAnalyzer();
     const r = run(a, 30, (s, i) => (s < 5 || s > 25 ? sitting(i) : null));

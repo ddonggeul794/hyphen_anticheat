@@ -25,7 +25,7 @@ export type ReviewResult = 'ok' | 'watch' | 'action';
 export type LogCode =
   | 'exam_start' | 'exam_end' | 'approve' | 'partial'
   | 'signal_repeat' | 'signal_lost' | 'review'
-  | 'left' | 'returned' | 'return_ack'
+  | 'left' | 'returned' | 'return_ack' | 'auto_register'
   | 'exc_delay' | 'exc_correction' | 'exc_toilet' | 'exc_sick' | 'exc_late' | 'exc_extend'
   | 'exc_camera' | 'exc_halt' | 'exc_resume' | 'exc_other'
   | 'live_view' | 'patrol_on' | 'patrol_off' | 'camera_on' | 'camera_off';
@@ -108,6 +108,7 @@ export function seatViewsAt(seatIds: string[], logs: LogEntry[], t: number = Inf
       case 'exc_sick': s.mode = 'ended'; break;
       case 'exc_camera': s.mode = 'direct'; break;
       case 'exc_late': s.late = true; s.mode = 'normal'; break;
+      case 'auto_register': s.mode = 'normal'; break;
       case 'exc_extend': s.extendMin += l.minutes ?? 0; break;
       default: break;
     }

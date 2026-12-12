@@ -89,6 +89,10 @@ export function CameraDevice({ onBack }: { onBack: () => void }) {
 
   const node = () => (nodeRef.current ??= new CameraNode('local', (e: NodeEvent) => {
     if (e.type === 'status') setStatus({ people: e.people, inSeats: e.inSeats, fps: e.fps });
+    if (e.type === 'presence' && e.event.kind === 'registered') {
+      const id = e.event.seatId;
+      setRegistered((r) => (r && !r.includes(id) ? [...r, id] : r));
+    }
     report(e);
   }));
 

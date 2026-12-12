@@ -6,7 +6,13 @@ export const config = {
   landmarks: { head: [0, 7, 8], leftArm: [11, 13, 15, 19], rightArm: [12, 14, 16, 20] },
   useHandLandmarker: false,
   useZ: false,
-  numPoses: 4, // 시연 인원에 맞춤. 많이 늘리면 느려짐
+  numPoses: 8, // 한 화면에서 찾는 최대 인원. 2026-12-12 4 → 8 (교실 테스트에서 사람을 너무 못 찾음). 많이 늘리면 느려짐
+  // 사람 찾기 기준 (MediaPipe 기본 0.5). 앉아 있거나 일부가 가려진 사람을 더 찾도록 낮춤 (2026-12-12, 관절이 더 흔들릴 수 있음)
+  detection: { minPoseDetectionConfidence: 0.3, minPosePresenceConfidence: 0.3, minTrackingConfidence: 0.3 },
+  // 승인 때 이 시간 안의 최근 프레임에서 한 번이라도 잡힌 사람을 등록 (한 장면만 보면 잠깐 놓친 좌석이 미등록됨)
+  registerLookbackSec: 2,
+  // 시험 중 미등록 좌석에 사람이 이 시간 이상 계속 앉아 있으면 자동 등록하고 감시 시작 (승인 때 못 찾은 학생). 서 있거나 이동하는 사람은 세지 않음
+  autoRegisterSec: 5,
   visibilityMin: 0.5, // 초기 추정
   // 사람-좌석 맞추기에만 쓰는 어깨 보임 기준. 측면 카메라에서는 먼 쪽 어깨가 가려져 보임 값이 낮지만 위치는 대략 맞으므로 낮게 둔다.
   // 동작 분석(정규화·특징값)은 visibilityMin을 그대로 쓴다 → 가려진 부위는 분석하지 않고, 다시 보이면 분석한다 (2026-12-12)

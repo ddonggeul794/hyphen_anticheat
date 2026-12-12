@@ -24,7 +24,8 @@ export type EmittedSegment = Segment & { seatId: string; emittedAt: number; n: n
 export type SeatMode = 'active' | 'away' | 'ended' | 'direct';
 
 /** 자리 비움·복귀 감지 */
-export type PresenceEvent = { seatId: string; kind: 'left' | 'returned'; t: number };
+/** registered: 승인 때 못 찾은 좌석에 사람이 계속 보여 자동 등록함 */
+export type PresenceEvent = { seatId: string; kind: 'left' | 'returned' | 'registered'; t: number };
 
 export type SessionStep = {
   t: number;
@@ -66,6 +67,8 @@ export class SessionAnalyzer {
   private back = new Map<string, number>();
   /** away 좌석이 실제로 비었는지 (비기 시작한 시각, 비었다고 확인되면 true). 화장실 예외는 학생이 아직 앉아 있을 때 누르므로 필요 */
   private vacant = new Map<string, number | true>();
+  /** 시험 중 미등록 좌석에 사람이 보이기 시작한 시각 (자동 등록용) */
+  private unregSeen = new Map<string, number>();
   private n = 0;
   private patrol = false;
   /** 감독관이 확인하러 간 좌석: 가림 경보를 내지 않는다 */
@@ -168,8 +171,20 @@ export class SessionAnalyzer {
 
     for (const sf of seatFrames) {
       const isReg = !!anchors[sf.seatId];
-      // 등록한 뒤에는 등록된 좌석만 분석한다
-      if (reg && !isReg) continue;
+      // 등록한 뒤에는 등록된 좌석만 분석한다. 시험 중 미등록 좌석에 사람이 계속 앉아 있으면 자동 등록한다
+      if (reg && !isReg) {
+        if (this.phase.examStartT === null || sf.status !== 'tracked') {
+          this.unregSeen.delete(sf.seatId);
+          continue;
+        }
+        const since = this.unregSeen.get(sf.seatId) ?? frame.t;
+        this.unregSeen.set(sf.seatId, since);
+        if (frame.t - since >= this.c.autoRegisterSec * 1000 && this.registerSeat(sf.seatId, frame, aspect)) {
+          this.unregSeen.delete(sf.seatId);
+          presence.push({ seatId: sf.seatId, kind: 'registered', t: frame.t });
+        }
+        continue;
+      }
       const mode = this.mode(sf.seatId);
       if (mode === 'ended' || mode === 'direct') continue;
       if (isReg && this.phase.examStartT !== null) {

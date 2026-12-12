@@ -30,6 +30,8 @@ export class CameraNode {
   private frames: number[] = [];
   private frameListeners = new Set<(f: PoseFrame, seatFrames: SeatFrame[]) => void>();
   lastFrame: PoseFrame | null = null;
+  /** 최근 프레임 (config.registerLookbackSec, 좌표만, 승인·지각 등록용) */
+  private recent: PoseFrame[] = [];
   lastSeatFrames: SeatFrame[] = [];
   /** 정규화 좌표를 픽셀로 바꿀 때 쓰는 영상 크기 */
   size = { w: 640, h: 480 };
@@ -100,9 +102,13 @@ export class CameraNode {
 
   /** 승인: 지금 좌석에 앉은 사람을 등록한다. 등록된 좌석 id 목록 */
   register(): string[] {
-    const f = this.lastFrame;
     const s = this.analyzer.currentSetup;
-    const anchors = f ? registerSeats(f.poses, s.seats, s.zones, this.aspect, this.c) : {};
+    // 최근 프레임을 새것부터 보며, 아직 등록 안 된 좌석에 사람이 잡힌 가장 최근 위치로 등록한다
+    const anchors: ReturnType<typeof registerSeats> = {};
+    for (const f of [...this.recent].reverse()) {
+      const a = registerSeats(f.poses, s.seats.filter((x) => !anchors[x.id]), s.zones, this.aspect, this.c);
+      Object.assign(anchors, a);
+    }
     this.analyzer.setSetup({ ...s, anchors });
     this.analyzer.reset();
     return Object.keys(anchors);
@@ -110,7 +116,7 @@ export class CameraNode {
 
   /** 한 좌석만 지금 앉은 사람으로 다시 등록 (지각 입실) */
   registerSeat(seatId: string): boolean {
-    return !!this.lastFrame && this.analyzer.registerSeat(seatId, this.lastFrame, this.aspect);
+    return [...this.recent].reverse().some((f) => this.analyzer.registerSeat(seatId, f, this.aspect));
   }
 
   startBaseline(t: number): void {
@@ -165,6 +171,8 @@ export class CameraNode {
     this.size = { w: this.video.videoWidth || this.size.w, h: this.video.videoHeight || this.size.h };
     const st = this.analyzer.push(frame, this.aspect);
     this.lastFrame = frame;
+    this.recent.push(frame);
+    while (this.recent.length && this.recent[0]!.t < frame.t - this.c.registerLookbackSec * 1000) this.recent.shift();
     this.lastSeatFrames = st.seatFrames;
     this.frames.push(frame.t);
     while (this.frames.length && this.frames[0]! < frame.t - 2000) this.frames.shift();
