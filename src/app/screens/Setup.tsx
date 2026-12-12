@@ -45,7 +45,6 @@ export function Login({ onLogin, onCameraMode }: { onLogin: (u: User) => void; o
         <button className="primary" disabled={!id.trim()} onClick={() => onLogin({ id: id.trim(), role: id.trim().startsWith('admin') ? 'admin' : 'proctor' })}>
           로그인
         </button>
-        <p className="muted"><span className="planned">예정</span> 시연용 가짜 계정입니다. 학교 계정 인증과 권한 연동은 예정입니다.</p>
       </div>
       <div className="panel stack" style={{ marginTop: 12 }}>
         <strong>카메라로 쓸 기기인가요?</strong>
@@ -69,7 +68,6 @@ export function ExamForm({ user, onNext }: { user: User; onNext: (info: ExamInfo
       <Steps cur={1} />
       <div className="panel stack">
         <div className="row"><h1 style={{ margin: 0 }}>시험 정보</h1><span className="muted">{user.id} · {user.role === 'admin' ? '관리자' : '감독관'}</span></div>
-        <p className="muted"><span className="planned">예정</span> 담당 시험 목록은 학사 시스템 연동 시 자동으로 불러옵니다. 시연에서는 직접 입력합니다.</p>
         <label className="field">과목<input value={info.subject} onChange={(e) => set('subject', e.target.value)} placeholder="예: 미적분학" /></label>
         <label className="field">강의실<input value={info.room} onChange={(e) => set('room', e.target.value)} placeholder="예: 공학관 301" /></label>
         <div className="row">
@@ -85,7 +83,6 @@ export function ExamForm({ user, onNext }: { user: User; onNext: (info: ExamInfo
         {ok && (
           <div className="panel" style={{ background: '#f8fafc' }}>
             <strong>{info.subject}</strong> · {info.room} · {info.scheduledAt} 예정 · {info.durationMin}분 · 응시 {info.examinees}명
-            <p className="muted" style={{ margin: '6px 0 0' }}><span className="planned">예정</span> 좌석 배치도 미리보기는 학사 시스템 연동 후 표시합니다. 좌석 영역은 인식 확인 화면에서 지정합니다.</p>
           </div>
         )}
         <button className="primary" disabled={!ok} onClick={() => onNext(info)}>시험 준비 시작</button>
@@ -205,7 +202,7 @@ export function CameraConnect({
           </tbody>
         </table>
 
-        {remotes.length > 1 && <p className="muted" style={{ margin: 0 }}>카메라마다 맡은 좌석을 따로 분석합니다. 좌석 영역이 겹치지 않게 그리세요. <span className="planned">예정</span> 한 좌석을 두 방향 카메라로 함께 보는 분석(한쪽이 가려져도 이어 감시)은 예정입니다.</p>}
+        {remotes.length > 1 && <p className="muted" style={{ margin: 0 }}>카메라마다 맡은 좌석을 따로 분석합니다. 좌석 영역이 겹치지 않게 그리세요.</p>}
 
         <details open={!!error}>
           <summary className="muted">다른 기기 없이 이 기기 카메라로 진행 (감독관 화면과 카메라가 같은 기기)</summary>

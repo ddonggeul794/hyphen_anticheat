@@ -41,8 +41,7 @@ export function Summary({ info, logs, elapsed, onRestart }: { info: ExamInfo; lo
         <div className="panel" style={{ background: '#f8fafc' }}>
           <p style={{ margin: 0 }}>영상은 처음부터 저장하지 않았습니다. 보관 대상은 의심 신호, 이벤트 로그, 확인 결과뿐입니다.</p>
           <p className="muted" style={{ margin: '6px 0 0' }}>
-            보관 기간: 성적 이의신청 기간이 끝날 때까지(학교 규정), 분쟁 중인 기록만 끝날 때까지. 이후 자동 파기.
-            <span className="planned">예정</span> 서버 보관과 자동 파기 예정일 계산은 학교 규정 연동 후 제공합니다. 시연에서는 이 기록이 브라우저 메모리에만 있으며 창을 닫으면 사라집니다.
+            이 기록은 이 기기의 브라우저 메모리에만 있으며 창을 닫으면 사라집니다. 필요하면 보고서(CSV)로 내려받아 학교 규정에 따라 보관합니다.
           </p>
         </div>
         <button onClick={onRestart}>새 시험 준비</button>
