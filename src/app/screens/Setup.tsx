@@ -1,10 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { config, landmarkIndices } from '../../engine/config';
 import type { Rect, SeatArea } from '../../engine/seats';
 import { RESOLUTIONS, type CameraChoice } from '../../shared/camera';
 import type { CameraNode, SeatStatus } from '../CameraNode';
 import { CameraView } from '../components/CameraView';
-import type { ExamInfo, User } from '../model';
+import { formatClock, type ExamInfo, type User } from '../model';
+import { relayUrl, setRelayUrl, type RelayState, type RoomInfo } from '../../shared/relay';
 
 // 시험 시작 전 화면: 로그인 → 시험 정보 → 카메라 연결 → 인식 확인과 승인 → 기준 수집 (SPEC 5.1, 5.2)
 
@@ -23,7 +24,7 @@ export function Steps({ cur }: { cur: number }) {
 export const seatLabel = (id: string) => `${id.replace(/^seat-/, '')}번`;
 
 // ---------------- 로그인 ----------------
-export function Login({ onLogin }: { onLogin: (u: User) => void }) {
+export function Login({ onLogin, onCameraMode }: { onLogin: (u: User) => void; onCameraMode: () => void }) {
   const [id, setId] = useState('');
   return (
     <div className="page narrow">
@@ -40,6 +41,11 @@ export function Login({ onLogin }: { onLogin: (u: User) => void }) {
           로그인
         </button>
         <p className="muted"><span className="planned">예정</span> 시연용 가짜 계정입니다. 학교 계정 인증과 권한 연동은 예정입니다.</p>
+      </div>
+      <div className="panel stack" style={{ marginTop: 12 }}>
+        <strong>카메라로 쓸 기기인가요?</strong>
+        <p className="muted" style={{ margin: 0 }}>교실에 세워 둘 휴대폰·태블릿·노트북이면 로그인 없이 감독관 화면의 연결 코드만 입력합니다.</p>
+        <button onClick={onCameraMode}>이 기기를 카메라로 쓰기</button>
       </div>
     </div>
   );
@@ -83,11 +89,30 @@ export function ExamForm({ user, onNext }: { user: User; onNext: (info: ExamInfo
 }
 
 // ---------------- 카메라 연결 ----------------
+export type RemoteCamera = {
+  cameraId: string;
+  name: string;
+  on: boolean;
+  cameraOpen: boolean;
+  size: { w: number; h: number };
+  model: string;
+};
+
 export function CameraConnect({
-  node, connected, modelInfo, error, direction, setDirection, onConnect, onNext,
+  user, room, relayState, relayError, onRenew, onRetryRelay, remote,
+  node, localConnected, modelInfo, error, direction, setDirection, onConnect, onNext,
 }: {
-  node: CameraNode;
-  connected: boolean;
+  user: User;
+  room: RoomInfo | null;
+  relayState: RelayState;
+  relayError: string | null;
+  onRenew: () => void;
+  onRetryRelay: () => void;
+  /** 연결 코드로 붙은 카메라 기기 (한 대) */
+  remote: RemoteCamera | null;
+  /** 이 기기 카메라 */
+  node: CameraNode | null;
+  localConnected: boolean;
   modelInfo: string;
   error: string | null;
   direction: string;
@@ -97,43 +122,97 @@ export function CameraConnect({
 }) {
   const [choice, setChoice] = useState<CameraChoice>('facing:environment');
   const [res, setRes] = useState(0);
+  const [hide, setHide] = useState(false);
+  const [url, setUrl] = useState(relayUrl());
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+  const left = room ? Math.max(0, room.expiresAt - now) : 0;
+  const ready = (remote?.on && remote.cameraOpen) || localConnected;
+  const dot = (ok: boolean) => <span style={{ color: ok ? 'var(--ok)' : 'var(--lost)' }}>●</span>;
   return (
-    <div className="page" style={{ maxWidth: 760 }}>
+    <div className="page" style={{ maxWidth: 820 }}>
       <Steps cur={2} />
       <div className="panel stack">
         <h1>카메라 연결</h1>
         <div className="panel" style={{ background: '#f8fafc' }}>
-          <div className="row"><strong>연결 코드</strong><span className="planned">예정 (단계 7)</span></div>
-          <p className="muted" style={{ margin: '4px 0 0' }}>다른 기기(휴대폰·교실 PC)의 카메라를 코드로 연결하는 기능은 다음 단계에서 만듭니다. 지금은 이 기기 카메라만 연결합니다.</p>
+          <div className="row" style={{ justifyContent: 'space-between' }}>
+            <strong>연결 코드</strong>
+            <span className="muted">{user.role === 'admin' ? '관리자' : '감독관'}만 보는 화면 · 시험마다 새로 만들고 시험이 끝나면 만료</span>
+          </div>
+          {room ? (
+            <div className="row" style={{ alignItems: 'center', marginTop: 6 }}>
+              <span className="code" aria-label="연결 코드">{hide ? '••••••' : `${room.code.slice(0, 3)} ${room.code.slice(3)}`}</span>
+              <span className={left > 0 ? 'muted' : 'bad'}>{left > 0 ? `남은 유효 시간 ${formatClock(left)}` : '만료됨 (이미 연결된 카메라는 유지)'}</span>
+              <button onClick={() => setHide(!hide)}>{hide ? '코드 보이기' : '코드 가리기'}</button>
+              <button onClick={onRenew}>새 코드</button>
+            </div>
+          ) : (
+            <p className="muted" style={{ margin: '6px 0 0' }}>
+              {relayState === 'connecting' ? '중계 서버에 연결 중… (처음에는 서버가 깨어나느라 30초~1분 걸릴 수 있음)' : '중계 서버에 연결되지 않았습니다.'}
+            </p>
+          )}
+          {relayError && <p className="bad" style={{ margin: '6px 0 0' }}>{relayError} <button onClick={onRetryRelay}>다시 시도</button></p>}
+          <details style={{ marginTop: 6 }}>
+            <summary className="muted">중계 서버 주소</summary>
+            <div className="row">
+              <input value={url} onChange={(e) => setUrl(e.target.value)} style={{ flex: 1, minWidth: 240 }} />
+              <button onClick={() => { setRelayUrl(url); onRetryRelay(); }}>저장하고 다시 연결</button>
+            </div>
+            <p className="muted" style={{ margin: 0 }}>비우고 저장하면 기본 주소로 돌아갑니다. 카메라 기기에도 같은 주소를 넣어야 합니다.</p>
+          </details>
+          <p className="muted" style={{ margin: '6px 0 0' }}>
+            카메라로 쓸 휴대폰·태블릿에서 이 앱 주소를 열고 [이 기기를 카메라로 쓰기] → 코드를 입력합니다. 좌석 영역은 카메라 기기 화면에서 그립니다.
+            영상은 카메라 기기 밖으로 나가지 않고, 의심 신호와 좌석 상태만 옵니다.
+          </p>
         </div>
-        <div className="row">
-          <label className="field">카메라
-            <select value={choice} onChange={(e) => setChoice(e.target.value)}>
-              <option value="facing:environment">후면 카메라 (휴대폰)</option>
-              <option value="facing:user">전면·노트북 카메라</option>
-            </select>
-          </label>
-          <label className="field">해상도
-            <select value={res} onChange={(e) => setRes(Number(e.target.value))}>
-              {RESOLUTIONS.map((r, i) => <option key={r.label} value={i}>{r.label}</option>)}
-            </select>
-          </label>
-          <label className="field">방향 이름<input value={direction} onChange={(e) => setDirection(e.target.value)} style={{ width: 120 }} /></label>
-          <button className="primary" onClick={() => onConnect(choice, res)} style={{ alignSelf: 'end' }}>{connected ? '다시 연결' : '카메라 연결'}</button>
-        </div>
-        {error && <p className="bad">{error} → [다시 연결]을 누르세요.</p>}
+
         <table className="seatlist">
           <thead><tr><th>연결된 카메라</th><th>방향</th><th>상태</th><th>담당 좌석</th></tr></thead>
           <tbody>
-            <tr>
-              <td>이 기기 카메라 ({node.cameraId})</td>
-              <td>{direction}</td>
-              <td><span style={{ color: connected ? 'var(--ok)' : 'var(--lost)' }}>●</span> {connected ? `연결됨 · ${node.size.w}×${node.size.h} · ${modelInfo}` : '연결 안 됨'}</td>
-              <td>인식 확인에서 지정</td>
-            </tr>
+            {!remote && !localConnected && <tr><td colSpan={4} className="muted">아직 연결된 카메라가 없습니다.</td></tr>}
+            {remote && (
+              <tr>
+                <td>다른 기기 ({remote.cameraId})</td>
+                <td>{remote.name}</td>
+                <td>{dot(remote.on && remote.cameraOpen)} {!remote.on ? '연결 끊김' : remote.cameraOpen ? `연결됨 · ${remote.size.w}×${remote.size.h} · ${remote.model}` : '연결됨 · 카메라 열기 기다리는 중'}</td>
+                <td>카메라 기기에서 지정</td>
+              </tr>
+            )}
+            {localConnected && node && (
+              <tr>
+                <td>이 기기 카메라</td>
+                <td>{direction}</td>
+                <td>{dot(true)} 연결됨 · {node.size.w}×{node.size.h} · {modelInfo}</td>
+                <td>인식 확인에서 지정</td>
+              </tr>
+            )}
           </tbody>
         </table>
-        <div className="row"><button className="primary" disabled={!connected} onClick={onNext}>다음: 인식 확인</button></div>
+
+        <details open={!!error}>
+          <summary className="muted">다른 기기 없이 이 기기 카메라로 진행 (감독관 화면과 카메라가 같은 기기)</summary>
+          <div className="row" style={{ marginTop: 8 }}>
+            <label className="field">카메라
+              <select value={choice} onChange={(e) => setChoice(e.target.value)}>
+                <option value="facing:environment">후면 카메라 (휴대폰)</option>
+                <option value="facing:user">전면·노트북 카메라</option>
+              </select>
+            </label>
+            <label className="field">해상도
+              <select value={res} onChange={(e) => setRes(Number(e.target.value))}>
+                {RESOLUTIONS.map((r, i) => <option key={r.label} value={i}>{r.label}</option>)}
+              </select>
+            </label>
+            <label className="field">방향 이름<input value={direction} onChange={(e) => setDirection(e.target.value)} style={{ width: 120 }} /></label>
+            <button className="primary" disabled={!!remote} onClick={() => onConnect(choice, res)} style={{ alignSelf: 'end' }}>{localConnected ? '다시 연결' : '이 기기 카메라 연결'}</button>
+          </div>
+          {remote && <p className="muted">다른 기기 카메라가 연결돼 있어 쓸 수 없습니다. 카메라는 한 대만 씁니다 (여러 대 동시 분석은 예정).</p>}
+          {error && <p className="bad">{error} → [다시 연결]을 누르세요.</p>}
+        </details>
+        <div className="row"><button className="primary" disabled={!ready} onClick={onNext}>다음: 인식 확인</button></div>
       </div>
     </div>
   );
@@ -145,15 +224,18 @@ type Tool = 'none' | 'seat' | 'zone' | 'move';
 export function Approve({
   node, info, seats, setSeats, zones, setZones, status, onApprove,
 }: {
-  node: CameraNode;
+  /** 같은 기기 카메라면 영상 위에서 그린다. 다른 기기 카메라면(null) 그 기기에서 그린 좌석 배치만 보인다 */
+  node: CameraNode | null;
   info: ExamInfo;
   seats: SeatArea[];
   setSeats: (s: SeatArea[]) => void;
   zones: Rect[];
   setZones: (z: Rect[]) => void;
   status: { seats: SeatStatus[]; people: number; inSeats: number; fps: number } | null;
-  onApprove: (partialSeats: string[]) => void;
+  onApprove: (partialSeats: string[]) => Promise<string | null>;
 }) {
+  const [busy, setBusy] = useState(false);
+  const [approveErr, setApproveErr] = useState<string | null>(null);
   const [tool, setTool] = useState<Tool>('seat');
   const [moveSeat, setMoveSeat] = useState<string | null>(null);
   const [partialOk, setPartialOk] = useState(false);
@@ -182,7 +264,7 @@ export function Approve({
       <Steps cur={3} />
       <h1>인식 확인과 승인</h1>
       <div className="approve">
-        <div>
+        {node ? <div>
           <CameraView
             node={node} seats={seats} zones={zones} mirror={mirror}
             draw={tool === 'seat' || tool === 'zone' || (tool === 'move' && moveSeat) ? { kind: tool === 'zone' ? 'zone' : 'seat', onRect } : null}
@@ -201,7 +283,7 @@ export function Approve({
             {tool === 'move' && (moveSeat ? `${seatLabel(moveSeat)} 영역을 다시 그리세요.` : '배치표와 다른 자리에 앉은 경우: 오른쪽 목록에서 좌석을 고르고 실제 자리에 영역을 다시 그립니다.')}
             {tool === 'none' && '그리기 꺼짐.'}
           </p>
-        </div>
+        </div> : <SeatLayout seats={seats} zones={zones} status={status?.seats ?? []} />}
         <div className="panel stack" style={{ alignContent: 'start' }}>
           <div>
             <strong style={{ fontSize: 20 }}>인식 {status?.inSeats ?? 0}명</strong> / 응시 {info.examinees}명
@@ -211,7 +293,7 @@ export function Approve({
           <table className="seatlist">
             <thead><tr><th>좌석</th><th>관절</th><th>상태</th><th /></tr></thead>
             <tbody>
-              {seats.length === 0 && <tr><td colSpan={4} className="muted">왼쪽 영상에서 좌석 영역을 그리세요.</td></tr>}
+              {seats.length === 0 && <tr><td colSpan={4} className="muted">{node ? '왼쪽 영상에서 좌석 영역을 그리세요.' : '카메라 기기 화면에서 좌석 영역을 그리세요.'}</td></tr>}
               {seats.map((s) => {
                 const x = st(s.id);
                 const j = x?.status === 'tracked' ? x.joints : 0;
@@ -221,8 +303,8 @@ export function Approve({
                     <td className={j === 0 ? 'bad' : j < nJoints ? 'warn' : undefined}>{j}/{nJoints}</td>
                     <td>{j === 0 ? '사람 없음' : j < nJoints ? '일부 관절 안 보임' : '정상'}</td>
                     <td style={{ whiteSpace: 'nowrap' }}>
-                      {tool === 'move' && <button onClick={() => setMoveSeat(s.id)}>다시 그리기</button>}
-                      <button onClick={() => setSeats(seats.filter((q) => q.id !== s.id))}>삭제</button>
+                      {node && tool === 'move' && <button onClick={() => setMoveSeat(s.id)}>다시 그리기</button>}
+                      {node && <button onClick={() => setSeats(seats.filter((q) => q.id !== s.id))}>삭제</button>}
                     </td>
                   </tr>
                 );
@@ -235,10 +317,39 @@ export function Approve({
             </label>
           )}
           {empty.length > 0 && seats.length > 0 && <div className="muted">사람이 없는 좌석({empty.map(seatLabel).join(', ')})은 감시하지 않습니다.</div>}
-          <button className="primary" disabled={!canApprove} onClick={() => onApprove(partialOk ? partial : [])}>승인하고 기준 수집 시작</button>
+          <button className="primary" disabled={!canApprove || busy} onClick={async () => {
+            setBusy(true);
+            setApproveErr(await onApprove(partialOk ? partial : []));
+            setBusy(false);
+          }}>{busy ? '승인 중…' : '승인하고 기준 수집 시작'}</button>
+          {approveErr && <p className="bad">{approveErr}</p>}
           <p className="muted">승인 시점에 앉아 있는 사람만 학생으로 셉니다. 이후 들어온 사람, 일어서서 이동하는 사람은 분석하지 않습니다. 얼굴 인식은 쓰지 않습니다.</p>
         </div>
       </div>
+    </div>
+  );
+}
+
+/** 다른 기기 카메라: 그 기기에서 그린 좌석 영역을 영상 없이 배치로만 보여준다 */
+function SeatLayout({ seats, zones, status }: { seats: SeatArea[]; zones: Rect[]; status: SeatStatus[] }) {
+  const n = landmarkIndices().length;
+  return (
+    <div>
+      <svg viewBox="0 0 100 75" style={{ width: '100%', background: '#1f2937', borderRadius: 8 }} role="img" aria-label="좌석 배치">
+        {zones.map((z, i) => <rect key={i} x={z.x * 100} y={z.y * 75} width={z.w * 100} height={z.h * 75} fill="rgba(148,163,184,0.25)" stroke="#94a3b8" strokeDasharray="1.5 1" strokeWidth={0.3} />)}
+        {seats.map((s) => {
+          const st = status.find((x) => x.seatId === s.id);
+          const j = st?.status === 'tracked' ? st.joints : 0;
+          const color = j === 0 ? '#f87171' : j < n ? '#facc15' : '#4ade80';
+          return (
+            <g key={s.id}>
+              <rect x={s.rect.x * 100} y={s.rect.y * 75} width={s.rect.w * 100} height={s.rect.h * 75} fill="none" stroke={color} strokeWidth={0.5} />
+              <text x={s.rect.x * 100 + 1} y={s.rect.y * 75 + 4} fontSize={3.5} fill={color}>{seatLabel(s.id)} · {j}/{n}</text>
+            </g>
+          );
+        })}
+      </svg>
+      <p className="muted">좌석 영역은 카메라 기기 화면에서 그리고 고칩니다. 이 화면에는 영상이 오지 않습니다 (좌석 배치와 인식 결과 숫자만).</p>
     </div>
   );
 }

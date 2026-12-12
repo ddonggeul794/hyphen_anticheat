@@ -29,6 +29,7 @@ input, select, textarea { font: inherit; padding: 5px 8px; border: 1px solid var
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
 .muted { color: var(--muted); font-size: 13px; }
 .planned { display: inline-block; font-size: 12px; color: #7a5b00; background: #fff4cc; border-radius: 4px; padding: 1px 6px; }
+.code { font-size: 44px; font-weight: 800; letter-spacing: 6px; font-variant-numeric: tabular-nums; }
 .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .stack { display: grid; gap: 10px; }
 .field { display: grid; gap: 4px; font-size: 14px; }
@@ -101,3 +102,4 @@ h2 { font-size: 17px; margin: 4px 0 10px; }
   .seat { min-width: 64px; padding: 5px 6px; font-size: 11px; }
   .seat .name { font-size: 13px; }
 }
+.linkbar { background: #fde2e2; color: #8a1c1c; border-bottom: 1px solid #f5b5b5; padding: 8px 14px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-weight: 600; }

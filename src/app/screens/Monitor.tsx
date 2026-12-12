@@ -16,7 +16,10 @@ const GROUP_TEXT = { head: '머리', leftArm: '왼팔', rightArm: '오른팔' } 
 export type ExceptionInput = { code: LogCode; seatId?: string; minutes?: number; text?: string };
 
 export function Monitor(p: {
-  node: CameraNode;
+  /** 같은 기기 카메라일 때만 있음. 다른 기기 카메라는 실시간 영상을 보낼 수 없다 (예정) */
+  node: CameraNode | null;
+  /** 카메라 설명 (예: "다른 기기 · 정면") */
+  cameraText: string;
   info: ExamInfo;
   seats: SeatArea[];
   /** 등록(승인)된 좌석. 나머지는 빈 좌석으로 표시하고 감시하지 않는다 */
@@ -31,7 +34,7 @@ export function Monitor(p: {
   patrol: boolean;
   paused: boolean;
   onReview: (log: LogEntry, result: ReviewResult, memo: string) => void;
-  onException: (list: ExceptionInput[]) => string | null;
+  onException: (list: ExceptionInput[]) => Promise<string | null>;
   onReturnAck: (seatId: string) => void;
   onPatrol: () => void;
   onResume: () => void;
@@ -65,6 +68,7 @@ export function Monitor(p: {
 
   const remain = remainingMs(p.clock, p.now);
   const openLive = (seatId: string | null) => {
+    if (!p.node) return;
     setLive({ seatId });
     p.onLiveView(true, seatId);
   };
@@ -74,7 +78,7 @@ export function Monitor(p: {
       <div className="mon-top">
         <div>
           <strong>{p.info.subject}</strong> · {p.info.room} · 응시 {p.info.examinees}명
-          <div className="muted">감시 좌석 {p.registered.length} · 카메라 1대 (이 기기)</div>
+          <div className="muted">감시 좌석 {p.registered.length} · 카메라 1대 ({p.cameraText})</div>
         </div>
         <div className="clock" title="남은 시간">{p.paused ? '정지' : formatClock(Math.max(0, remain))}</div>
         {p.paused && <button className="primary" onClick={p.onResume}>시험 재개</button>}
@@ -82,7 +86,7 @@ export function Monitor(p: {
         <button className={p.patrol ? 'on' : ''} onClick={p.onPatrol} title="켜면 짧은 가림 경보를 늦게 띄운다. 반복 동작 감지는 그대로">
           순회 중 {p.patrol ? '켜짐' : '꺼짐'}
         </button>
-        <button onClick={() => openLive(null)}>실시간 영상</button>
+        <LiveButton node={p.node} onClick={() => openLive(null)}>실시간 영상</LiveButton>
         <button onClick={() => setExcOpen(true)}>예외 상황</button>
         {confirmEnd
           ? <><button className="danger" onClick={p.onEnd}>정말 종료</button><button onClick={() => setConfirmEnd(false)}>취소</button></>
@@ -123,7 +127,7 @@ export function Monitor(p: {
             <strong>{seatLabel(selSeat)}</strong>
             <span className="muted">{seatTone(views[selSeat]!, occluded.has(selSeat)).label}
               {views[selSeat]!.extendMin > 0 && ` · 이 좌석 남은 시간 ${formatClock(Math.max(0, remainingMs(p.clock, p.now, views[selSeat]!.extendMin)))}`}</span>
-            <button onClick={() => openLive(selSeat)}>이 좌석 실시간 영상</button>
+            <LiveButton node={p.node} onClick={() => openLive(selSeat)}>이 좌석 실시간 영상</LiveButton>
             {views[selSeat]!.awaitingReturnAck && viewAt === null && <button className="primary" onClick={() => p.onReturnAck(selSeat)}>복귀 확인</button>}
             <button onClick={() => setSelSeat(null)}>닫기</button>
           </div>
@@ -156,19 +160,19 @@ export function Monitor(p: {
             </div>
           ))}
         </div>
-        {current && <SignalPopup key={current.id} log={current} left={queue.length - 1} onReview={p.onReview} onLive={() => openLive(current.seatId ?? null)} />}
+        {current && <SignalPopup key={current.id} log={current} left={queue.length - 1} onReview={p.onReview} node={p.node} onLive={() => openLive(current.seatId ?? null)} />}
       </div>
 
       <div className="mon-bottom">
         <Timeline logs={p.logs} nowAt={p.nowAt} viewAt={viewAt} onView={setViewAt} />
       </div>
 
-      {live && (
+      {live && p.node && (
         <div className="modal-bg">
           <div className="modal">
             <div className="row" style={{ marginBottom: 8 }}>
               <strong>실시간 영상</strong>
-              <span className="muted">이 기기 카메라 · 방향 정면{live.seatId ? ` · ${seatLabel(live.seatId)} 위치 주황 테두리` : ''} · 저장하지 않음, 열람 기록만 남김</span>
+              <span className="muted">{p.cameraText}{live.seatId ? ` · ${seatLabel(live.seatId)} 위치 주황 테두리` : ''} · 저장하지 않음, 열람 기록만 남김</span>
               <span className="spacer" style={{ flex: 1 }} />
               <button onClick={() => { setLive(null); p.onLiveView(false, live.seatId); }}>닫기</button>
             </div>
@@ -188,7 +192,14 @@ export function Monitor(p: {
   );
 }
 
-function SignalPopup({ log, left, onReview, onLive }: {
+/** 다른 기기 카메라면 영상이 이 기기로 오지 않으므로 "예정"으로 막는다 */
+function LiveButton({ node, onClick, children }: { node: CameraNode | null; onClick: () => void; children: string }) {
+  if (node) return <button onClick={onClick}>{children}</button>;
+  return <button disabled title="다른 기기 카메라의 실시간 영상 보기는 예정입니다 (영상은 카메라 기기 밖으로 보내지 않음)">{children} <span className="planned">예정</span></button>;
+}
+
+function SignalPopup({ log, left, onReview, onLive, node }: {
+  node: CameraNode | null;
   log: LogEntry;
   left: number;
   onReview: (log: LogEntry, r: ReviewResult, memo: string) => void;
@@ -216,7 +227,7 @@ function SignalPopup({ log, left, onReview, onLive }: {
           <Trajectory group={sig.group} centroid={sig.centroid} />
         </div>
       )}
-      <button onClick={onLive}>이 좌석 실시간 영상</button>
+      <LiveButton node={node} onClick={onLive}>이 좌석 실시간 영상</LiveButton>
       <textarea placeholder="메모 (선택)" value={memo} onChange={(e) => setMemo(e.target.value)} rows={2} />
       <div className="results">
         <button onClick={() => onReview(log, 'ok', memo)}>이상 없음</button>
@@ -276,15 +287,16 @@ function ExceptionDialog({ seats, paused, onClose, onApply }: {
   seats: SeatArea[];
   paused: boolean;
   onClose: () => void;
-  onApply: (list: ExceptionInput[]) => string | null;
+  onApply: (list: ExceptionInput[]) => Promise<string | null>;
 }) {
+  const [busy, setBusy] = useState(false);
   const [checked, setChecked] = useState<Set<LogCode>>(new Set());
   const [seatId, setSeatId] = useState('');
   const [minutes, setMinutes] = useState(10);
   const [text, setText] = useState('');
   const [err, setErr] = useState<string | null>(null);
   const needSeat = EXCEPTIONS.some((e) => e.seat && checked.has(e.code));
-  const apply = () => {
+  const apply = async () => {
     if (needSeat && !seatId) return setErr('좌석을 고르세요.');
     if (checked.has('exc_other') && !text.trim()) return setErr('기타 내용을 입력하세요.');
     const list = EXCEPTIONS.filter((e) => checked.has(e.code)).map((e) => ({
@@ -293,7 +305,9 @@ function ExceptionDialog({ seats, paused, onClose, onApply }: {
       minutes: e.minutes ? minutes : undefined,
       text: e.code === 'exc_other' ? text.trim() : undefined,
     }));
-    const r = onApply(list);
+    setBusy(true);
+    const r = await onApply(list);
+    setBusy(false);
     if (r) setErr(r);
     else onClose();
   };
@@ -327,7 +341,7 @@ function ExceptionDialog({ seats, paused, onClose, onApply }: {
         </div>
         {err && <p className="bad">{err}</p>}
         <div className="row">
-          <button className="primary" disabled={checked.size === 0} onClick={apply}>적용</button>
+          <button className="primary" disabled={checked.size === 0 || busy} onClick={() => void apply()}>{busy ? '적용 중…' : '적용'}</button>
           <button onClick={onClose}>취소</button>
         </div>
       </div>

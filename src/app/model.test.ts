@@ -29,6 +29,18 @@ describe('seatViewsAt', () => {
     expect(seatTone(seatViewsAt(['A'], logs).A!).tone).toBe('lost');
   });
 
+  it('카메라 기기 연결이 끊기면 모든 좌석이 빨강, 다시 연결되면 풀린다 (감시 종료 좌석은 그대로)', () => {
+    const ls: LogEntry[] = [
+      L(1000, 'exc_sick', { seatId: 'B' }),
+      L(2000, 'camera_off', { seatId: undefined, kind: 'camera' }),
+      L(3000, 'camera_on', { seatId: undefined, kind: 'camera' }),
+    ];
+    const at = (t: number) => seatViewsAt(['A', 'B'], ls, t);
+    expect(seatTone(at(2500).A!)).toEqual({ tone: 'lost', label: '카메라 연결 끊김' });
+    expect(seatTone(at(2500).B!).label).toBe('감시 종료');
+    expect(seatTone(at(3500).A!).tone).toBe('normal');
+  });
+
   it('가림 신호를 확인하면 빨강이 풀린다', () => {
     const v = seatViewsAt(['A'], [...logs, L(55_000, 'review', { signalId: 'c1', result: 'ok' })]).A!;
     expect(v.lost).toBe(false);

@@ -28,7 +28,7 @@ export type LogCode =
   | 'left' | 'returned' | 'return_ack'
   | 'exc_delay' | 'exc_correction' | 'exc_toilet' | 'exc_sick' | 'exc_late' | 'exc_extend'
   | 'exc_camera' | 'exc_halt' | 'exc_resume' | 'exc_other'
-  | 'live_view' | 'patrol_on' | 'patrol_off' | 'camera_on';
+  | 'live_view' | 'patrol_on' | 'patrol_off' | 'camera_on' | 'camera_off';
 
 export type LogEntry = {
   id: string;
@@ -66,17 +66,24 @@ export type SeatView = {
   late: boolean;
   awaitingReturnAck: boolean;
   extendMin: number;
+  /** 카메라 기기와 연결이 끊겨 신호를 받을 수 없음 (단계 7) */
+  disconnected: boolean;
 };
 
 /** 시각 t(시험 시작 기준 ms)까지의 로그로 좌석 표시 상태를 계산한다. 리뷰 로그가 신호보다 나중에 와도 된다. */
 export function seatViewsAt(seatIds: string[], logs: LogEntry[], t: number = Infinity): Record<string, SeatView> {
   const v: Record<string, SeatView> = {};
   for (const id of seatIds) {
-    v[id] = { seatId: id, partial: false, mode: 'normal', pending: [], watch: false, action: false, lost: false, late: false, awaitingReturnAck: false, extendMin: 0 };
+    v[id] = { seatId: id, partial: false, mode: 'normal', pending: [], watch: false, action: false, lost: false, late: false, awaitingReturnAck: false, extendMin: 0, disconnected: false };
   }
   const lostIds = new Map<string, string>(); // signalId → seatId
   for (const l of [...logs].sort((a, b) => a.at - b.at)) {
     if (l.at > t) break;
+    // 카메라 연결 끊김·다시 연결은 좌석 전체에 적용
+    if (l.code === 'camera_off' || l.code === 'camera_on') {
+      for (const x of Object.values(v)) x.disconnected = l.code === 'camera_off';
+      continue;
+    }
     const s = l.seatId ? v[l.seatId] : undefined;
     if (!s) continue;
     switch (l.code) {
@@ -110,6 +117,7 @@ export function seatViewsAt(seatIds: string[], logs: LogEntry[], t: number = Inf
 
 /** 좌석 지도 색 (정상 / 부분 감시·일시 중지 점선 / 의심 신호 주황 / 카메라 끊김 빨강, SPEC 5.2) */
 export function seatTone(s: SeatView, occludedNow = false): { tone: 'normal' | 'dashed' | 'signal' | 'lost'; label: string } {
+  if (s.disconnected && s.mode !== 'ended' && s.mode !== 'direct') return { tone: 'lost', label: '카메라 연결 끊김' };
   if (s.lost) return { tone: 'lost', label: '카메라 가림 확인 필요' };
   if (s.pending.length) return { tone: 'signal', label: '의심 신호 확인 필요' };
   if (s.mode === 'away') return { tone: 'dashed', label: '자리 비움' };

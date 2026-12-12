@@ -1,0 +1,16 @@
+# 단계 7 중계 서버 배포 (Render Blueprint). Render 대시보드 → New → Blueprint → 이 저장소 선택.
+# 서버는 메시지를 전달만 하고 저장·기록하지 않는다. 영상은 오가지 않는다.
+services:
+  - type: web
+    name: hyphen-anticheat-relay
+    runtime: node
+    plan: free
+    buildCommand: npm ci --omit=dev
+    startCommand: node server/index.js
+    healthCheckPath: /
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: ALLOWED_ORIGINS
+        value: https://ddonggeul794.github.io
