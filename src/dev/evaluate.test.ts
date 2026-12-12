@@ -81,12 +81,12 @@ describe('evaluateRecording (합성 프레임)', () => {
     expect(r.summary).toMatchObject({ labels: 1, detected: 1, falsePositives: 0 });
   });
 
-  it('기준 수집 때 한 동작은 시험 중 반복해도 신호가 없다', () => {
+  it('기준 수집을 켜면: 기준 수집 때 한 동작은 시험 중 반복해도 신호가 없다', () => {
     const frames = synthFrames({
       durSec: 80, fps: 10,
       people: [{ dx: 0, script: [...times(3, 2, 6, 'glasses'), ...times(30, 7, 5, 'glasses')] }],
     });
-    const r = evaluateRecording(rec({ frames, phase: { baselineStartT: 0, examStartT: 20_000 } }), config);
+    const r = evaluateRecording(rec({ frames, phase: { baselineStartT: 0, examStartT: 20_000 } }), { ...config, baselineEnabled: true });
     expect(r.baselineSegments).toBeGreaterThan(0);
     expect(r.summary.signals).toBe(0);
   });

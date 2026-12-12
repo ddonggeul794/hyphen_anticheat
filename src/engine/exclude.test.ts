@@ -57,9 +57,12 @@ describe('evaluateExclusion', () => {
   it('버릇이 흔한 동작보다 먼저 적힌다', () => {
     const a = cl(1, 'A', [1, 0, 0]);
     const b = cl(2, 'B', [1, 0, 0]);
-    const ex = evaluateExclusion(a, { all: [a, b], seatIds: ['A', 'B'], baseline: [{ seatId: 'A', group: 'rightArm', vector: [1, 0, 0] }] });
+    const ctx = { all: [a, b], seatIds: ['A', 'B'], baseline: [{ seatId: 'A', group: 'rightArm' as const, vector: [1, 0, 0] }] };
+    const ex = evaluateExclusion(a, ctx, { ...config, baselineEnabled: true });
     expect(ex.reason).toBe('habit');
     expect(ex.commonRatio).toBe(1);
+    // 기준 수집을 끄면 버릇은 보지 않고 흔한 동작으로 제외
+    expect(evaluateExclusion(a, ctx, config).reason).toBe('common');
   });
   it('규칙적이어도 간격이 길면 떨림이 아니다', () => {
     const a = cl(1, 'A', [1, 0, 0], 5, [0, 500, 1000, 1500, 2000]);

@@ -152,6 +152,10 @@ export function Sliders({ cfg, onChange }: { cfg: Config; onChange: (c: Config) 
           <input type="checkbox" checked={cfg.vectorUseSpeed} onChange={(e) => onChange({ ...cfg, vectorUseSpeed: e.target.checked })} />{' '}
           손목 속도 축을 벡터에 넣기
         </label>
+        <label>
+          <input type="checkbox" checked={cfg.baselineEnabled} onChange={(e) => onChange({ ...cfg, baselineEnabled: e.target.checked })} />{' '}
+          기준 수집 동작(버릇) 제외 사용 (끄면 시험 중 반복 횟수만으로 신호)
+        </label>
       </div>
       <p style={{ fontSize: 12, color: '#666', margin: '4px 0' }}>
         파란 글자 = config.ts 초기값과 다름. 반복 묶기·제외 기준값을 바꾸면 지금까지 잘린 동작을 처음부터 다시 계산한다

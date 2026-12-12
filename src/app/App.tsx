@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Rect, SeatArea } from '../engine/seats';
 import { RESOLUTIONS, type CameraChoice } from '../shared/camera';
 import { RELAY_ERROR_TEXT, RelayClient, wakeRelay, type RelayEvent, type RelayState, type RoomInfo } from '../shared/relay';
+import { config } from '../engine/config';
 import { CameraNode, type NodeEvent, type SeatStatus } from './CameraNode';
 import { LocalLink, RemoteLink, type CameraLink } from './link';
 import type { CameraReport } from './protocol';
@@ -259,6 +260,11 @@ function Supervisor({ onCameraMode }: { onCameraMode: () => void }) {
     addLog({ kind: 'system', code: 'approve', text: `감독관 승인: 좌석 ${ids.length}개 등록${empty.length ? ` (사람 없음: ${empty.join(', ')})` : ''}` });
     for (const id of partial.filter((p) => ids.includes(p))) addLog({ kind: 'seat', code: 'partial', seatId: id, text: '부분 감시로 승인 (일부 관절 안 보임)' });
     const t = performance.now();
+    if (!config.baselineEnabled) {
+      // 기준 수집 없이 바로 시험 시작 (config.baselineEnabled = false)
+      startExam();
+      return null;
+    }
     seenRef.current = {};
     n.startBaseline();
     setBaselineStart(t);
@@ -300,7 +306,7 @@ function Supervisor({ onCameraMode }: { onCameraMode: () => void }) {
           epochRef.current++;
           setClock((c) => ({ ...c, startedAt: t, pausedTotal: 0, pausedSince: c.pausedSince !== null ? t : null }));
           n.startExam();
-          addLog({ kind: 'exception', code: e.code, text: '시험지 배부 지연: 시험 시작 시각을 지금으로 다시 맞춤 (그 전은 기준 수집)' }, t);
+          addLog({ kind: 'exception', code: e.code, text: config.baselineEnabled ? '시험지 배부 지연: 시험 시작 시각을 지금으로 다시 맞춤 (그 전은 기준 수집)' : '시험지 배부 지연: 시험 시작 시각을 지금으로 다시 맞춤 (그 전 동작은 세지 않음)' }, t);
           break;
         }
         case 'exc_correction':
@@ -318,7 +324,7 @@ function Supervisor({ onCameraMode }: { onCameraMode: () => void }) {
         case 'exc_late':
           n.setMode(seat!, 'active');
           setRegistered((r) => (r.includes(seat!) ? r : [...r, seat!]));
-          addLog({ kind: 'exception', code: e.code, seatId: seat, text: '지각 입실: 기준 수집 없이 감시 시작' }, t);
+          addLog({ kind: 'exception', code: e.code, seatId: seat, text: config.baselineEnabled ? '지각 입실: 기준 수집 없이 감시 시작' : '지각 입실: 감시 시작' }, t);
           break;
         case 'exc_extend':
           addLog({ kind: 'exception', code: e.code, seatId: seat, minutes: e.minutes, text: `시간 연장 대상: 이 좌석 ${e.minutes}분 연장` }, t);

@@ -11,12 +11,13 @@ import { relayUrl, setRelayUrl, type RelayState, type RoomInfo } from '../../sha
 
 export const STEPS = ['로그인', '시험 정보', '카메라 연결', '인식 확인', '기준 수집', '시험 중', '종료'];
 
+/** cur는 STEPS의 번호. 기준 수집을 끈 설정이면 그 단계는 보이지 않는다 */
 export function Steps({ cur }: { cur: number }) {
   return (
     <div className="steps">
-      {STEPS.map((s, i) => (
+      {STEPS.map((s, i) => (i === 4 && !config.baselineEnabled ? null : (
         <span key={s} className={i === cur ? 'cur' : undefined}>{i > 0 && '› '}{s}</span>
-      ))}
+      )))}
     </div>
   );
 }
@@ -71,11 +72,11 @@ export function ExamForm({ user, onNext }: { user: User; onNext: (info: ExamInfo
           <label className="field">시험 시간(분)<input type="number" min={1} value={info.durationMin} onChange={(e) => set('durationMin', Number(e.target.value))} style={{ width: 100 }} /></label>
           <label className="field">응시 인원<input type="number" min={1} value={info.examinees} onChange={(e) => set('examinees', Number(e.target.value))} style={{ width: 100 }} /></label>
         </div>
-        <label className="field">
+        {config.baselineEnabled && <label className="field">
           기준 수집 시간(초)
           <input type="number" min={5} value={info.baselineSec} onChange={(e) => set('baselineSec', Number(e.target.value))} style={{ width: 120 }} />
           <span className="muted">실제 운영은 {config.baselineSec / 60}분. 시연에서는 짧게 줄일 수 있으며, 줄이면 화면에 표시됩니다.</span>
-        </label>
+        </label>}
         {ok && (
           <div className="panel" style={{ background: '#f8fafc' }}>
             <strong>{info.subject}</strong> · {info.room} · {info.scheduledAt} 예정 · {info.durationMin}분 · 응시 {info.examinees}명
@@ -321,7 +322,8 @@ export function Approve({
             setBusy(true);
             setApproveErr(await onApprove(partialOk ? partial : []));
             setBusy(false);
-          }}>{busy ? '승인 중…' : '승인하고 기준 수집 시작'}</button>
+          }}>{busy ? '승인 중…' : config.baselineEnabled ? '승인하고 기준 수집 시작' : '승인하고 시험 시작 (시험지 배부 완료)'}</button>
+          {!config.baselineEnabled && <p className="muted" style={{ margin: 0 }}>누른 시각이 시험 시작 시각이 됩니다. 그 뒤로 한 학생에게 같은 동작이 {config.minRepeats}번 이상 되풀이되면 신호를 띄웁니다.</p>}
           {approveErr && <p className="bad">{approveErr}</p>}
           <p className="muted">승인 시점에 앉아 있는 사람만 학생으로 셉니다. 이후 들어온 사람, 일어서서 이동하는 사람은 분석하지 않습니다. 얼굴 인식은 쓰지 않습니다.</p>
         </div>

@@ -17,19 +17,32 @@ function repeatMotion(seatId: string, shape: Shape, n: number, t0: number, gapMs
 }
 
 const EXAM = 100_000;
+/** 기준 수집(버릇 제외)을 켠 설정 (SPEC 3.8 원안) */
+const withBaseline = { ...config, baselineEnabled: true };
 const base = { examStartT: EXAM, cameraIds: ['cam-1'] };
 
 describe('analyzeRepeats (완료 조건)', () => {
-  it('기준 수집 때 한 동작은 시험 중 반복해도 신호가 안 난다', () => {
+  it('기준 수집을 켜면: 기준 수집 때 한 동작은 시험 중 반복해도 신호가 안 난다', () => {
+    const r = analyzeRepeats({
+      ...base,
+      seatIds: ['A'],
+      baseline: repeatMotion('A', glasses, 1, 10_000),
+      exam: repeatMotion('A', glasses, 6, EXAM),
+    }, withBaseline);
+    expect(r.signals).toHaveLength(0);
+    const cl = r.clusters.find((c) => c.count >= config.minRepeats)!;
+    expect(r.exclusions.get(cl.id)!.reason).toBe('habit');
+  });
+
+  it('기준 수집을 끄면(기본값): 시험 중 같은 동작이 기준 횟수 이상이면 신호가 난다', () => {
+    expect(config.baselineEnabled).toBe(false);
     const r = analyzeRepeats({
       ...base,
       seatIds: ['A'],
       baseline: repeatMotion('A', glasses, 1, 10_000),
       exam: repeatMotion('A', glasses, 6, EXAM),
     }, config);
-    expect(r.signals).toHaveLength(0);
-    const cl = r.clusters.find((c) => c.count >= config.minRepeats)!;
-    expect(r.exclusions.get(cl.id)!.reason).toBe('habit');
+    expect(r.signals).toHaveLength(1);
   });
 
   it('처음 하는 반복 동작은 신호가 난다 (기준 동작과 다른 동작)', () => {

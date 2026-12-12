@@ -1,5 +1,5 @@
 // 제외 규칙 (SPEC 3.8): 반복 묶음 가운데 의심 신호에서 뺄 것을 고른다.
-// 1) 시험 전 버릇: 기준 수집 때 한 동작과 비슷하면 제외
+// 1) 시험 전 버릇: 기준 수집 때 한 동작과 비슷하면 제외 (config.baselineEnabled일 때만)
 // 2) 흔한 동작: 다른 좌석의 일정 비율 이상에 같은 묶음이 있으면 제외 (필기, 시험지 넘기기 등)
 // 3) 규칙적 떨림: 짧은 간격으로 아주 규칙적으로 되풀이되면 제외 (다리 떨기, 펜 돌리기)
 // 제외는 신호를 내지 않는다는 뜻일 뿐이며, 판정은 감독관이 한다.
@@ -72,7 +72,7 @@ export function evaluateExclusion(
   const common = commonScore(cl, ctx.all, ctx.seatIds, c);
   const iv = intervalStats(cl.members.map((m) => m.startT));
   let reason: ExclusionReason | null = null;
-  if (habit !== null && habit >= c.habitSimilarity) reason = 'habit';
+  if (c.baselineEnabled && habit !== null && habit >= c.habitSimilarity) reason = 'habit';
   else if (common !== null && common >= c.commonRatio) reason = 'common';
   else if (iv && iv.cv < c.tremorCV && iv.meanSec <= c.tremorMaxPeriodSec) reason = 'tremor';
   return {

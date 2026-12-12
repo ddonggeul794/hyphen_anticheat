@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
+import { config } from '../../engine/config';
 import type { SeatArea, Rect } from '../../engine/seats';
 import type { CameraNode, SeatStatus } from '../CameraNode';
 import { CameraView } from '../components/CameraView';
@@ -117,7 +118,7 @@ export function Monitor(p: {
             >
               <div className="name">{seatLabel(s.id)}</div>
               <div>{tone.label}</div>
-              {v.late && <div className="muted">지각 · 기준 없음</div>}
+              {v.late && <div className="muted">{config.baselineEnabled ? '지각 · 기준 없음' : '지각 입실'}</div>}
               {v.extendMin > 0 && <div className="muted">+{v.extendMin}분</div>}
             </div>
           );
@@ -272,11 +273,11 @@ function Timeline({ logs, nowAt, viewAt, onView }: { logs: LogEntry[]; nowAt: nu
 }
 
 const EXCEPTIONS: { code: LogCode; label: string; seat: boolean; minutes?: boolean; note: string }[] = [
-  { code: 'exc_delay', label: '시험지 배부 지연', seat: false, note: '시험 시작 시각을 지금으로 다시 맞추고, 그 전까지를 기준 수집으로 본다' },
+  { code: 'exc_delay', label: '시험지 배부 지연', seat: false, note: config.baselineEnabled ? '시험 시작 시각을 지금으로 다시 맞추고, 그 전까지를 기준 수집으로 본다' : '시험 시작 시각을 지금으로 다시 맞추고, 그 전 동작은 세지 않는다' },
   { code: 'exc_correction', label: '시험지 오류·정정 공지', seat: false, minutes: true, note: '전체 시험 시간 연장' },
   { code: 'exc_toilet', label: '응시자 화장실 이동', seat: true, note: '좌석 "자리 비움" 대기, 경보 없음, 돌아오면 자동 연결 + [복귀 확인]' },
   { code: 'exc_sick', label: '몸이 안 좋음·조기 퇴실', seat: true, note: '해당 좌석 감시 종료' },
-  { code: 'exc_late', label: '지각 입실', seat: true, note: '지금 앉은 사람을 등록하고 기준 수집 없이 감시 시작' },
+  { code: 'exc_late', label: '지각 입실', seat: true, note: config.baselineEnabled ? '지금 앉은 사람을 등록하고 기준 수집 없이 감시 시작' : '지금 앉은 사람을 등록하고 감시 시작' },
   { code: 'exc_extend', label: '시간 연장 대상 응시자', seat: true, minutes: true, note: '해당 좌석만 종료 시각 연장 (표시)' },
   { code: 'exc_camera', label: '카메라·네트워크 장애', seat: true, note: '해당 좌석을 감독관 직접 감독으로 전환' },
   { code: 'exc_halt', label: '정전·화재 경보 등 중단', seat: false, note: '전체 시간 정지, 재개하면 다시 셈' },
