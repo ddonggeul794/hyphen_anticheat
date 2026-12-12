@@ -115,7 +115,7 @@ export type LiveState = {
   stream: MediaStream | null;
   error: string | null;
   /** 마지막으로 받은 관절 좌표 (관절 표시용) */
-  getPoses?: () => { frame: PoseFrame; tracked: number[] } | null;
+  getPoses?: () => { frame: PoseFrame; tracked: number[]; at: number } | null;
 };
 
 let sidN = 0;
@@ -127,7 +127,7 @@ export class LiveReceiver {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
   /** 카메라 기기에서 온 마지막 관절 좌표 (관절 표시용, 저장 안 함) */
-  poses: { frame: PoseFrame; tracked: number[] } | null = null;
+  poses: { frame: PoseFrame; tracked: number[]; at: number } | null = null;
   state: LiveState = { phase: 'connecting', stream: null, error: null, getPoses: () => this.poses };
 
   constructor(
@@ -166,7 +166,7 @@ export class LiveReceiver {
       this.pc = pc;
       pc.addEventListener('datachannel', (e) => {
         e.channel.onmessage = (m) => {
-          try { this.poses = decodePoses(JSON.parse(String(m.data)) as PoseMsg); } catch { /* 깨진 메시지는 버림 */ }
+          try { this.poses = { ...decodePoses(JSON.parse(String(m.data)) as PoseMsg), at: performance.now() }; } catch { /* 깨진 메시지는 버림 */ }
         };
       });
       pc.addEventListener('track', (e) => this.set({ phase: 'live', stream: e.streams[0] ?? new MediaStream([e.track]), error: null }));

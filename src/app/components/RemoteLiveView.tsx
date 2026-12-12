@@ -30,6 +30,8 @@ export function RemoteLiveView({ cam, open, registered, flagged, hidden, seats, 
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const draftRef = useRef<{ start: Vec2; rect: Rect } | null>(null);
+  const [stale, setStale] = useState(false);
+  const staleRef = useRef(false);
   const props = useRef({ registered, flagged, hidden, cam, seats: seats ?? cam.seats, zones: zones ?? cam.zones, draw, showPoses, st });
   props.current = { registered, flagged, hidden, cam, seats: seats ?? cam.seats, zones: zones ?? cam.zones, draw, showPoses, st };
 
@@ -70,7 +72,10 @@ export function RemoteLiveView({ cam, open, registered, flagged, hidden, seats, 
         draft: d && p.draw ? { rect: d.rect, kind: p.draw.kind } : null, mirror: false, label: seatLabel,
       });
       const ps = p.showPoses && p.st.phase === 'live' ? p.st.getPoses?.() : null;
-      if (ps) drawPoses(ctx, ps.frame, ps.tracked);
+      if (ps) drawPoses(ctx, ps.frame, ps.tracked, 0.6);
+      // 관절 좌표가 3초 넘게 안 오면 알린다 (카메라 기기가 예전 버전이거나 사람이 안 보임)
+      const stale = p.showPoses && p.st.phase === 'live' && (!ps || performance.now() - ps.at > 3000);
+      if (stale !== staleRef.current) { staleRef.current = stale; setStale(stale); }
     };
     draw();
     const id = setInterval(draw, 100);
@@ -91,6 +96,7 @@ export function RemoteLiveView({ cam, open, registered, flagged, hidden, seats, 
           <span className="muted">{st.phase === 'live' ? '직접 연결 · 저장 안 함' : st.phase === 'connecting' ? '연결 중…' : ''}</span>
         </div>
       )}
+      {stale && <div className="warn" style={{ fontSize: 13, marginBottom: 4 }}>관절 정보가 오지 않습니다. 카메라 기기 앱을 완전히 껐다 켜 주세요.</div>}
       <div
         className="camview"
         style={{ aspectRatio: `${w} / ${h}`, background: '#111', cursor: draw ? 'crosshair' : undefined, touchAction: draw ? 'none' : undefined }}

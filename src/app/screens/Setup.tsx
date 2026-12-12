@@ -264,6 +264,7 @@ export function Approve({
   const [tool, setTool] = useState<Tool>('none');
   const [autoMsg, setAutoMsg] = useState<Record<string, string>>({});
   const [manual, setManual] = useState(false);
+  const [showJoints, setShowJoints] = useState(true);
   const [moveSeat, setMoveSeat] = useState<string | null>(null);
   const [mirror, setMirror] = useState(false);
   const [camSel, setCamSel] = useState<string | null>(cameras[0]?.cameraId ?? null);
@@ -336,7 +337,7 @@ export function Approve({
       <div className="approve">
         <div>
           {node ? (
-            <CameraView node={node} seats={seats} zones={zones} mirror={mirror} draw={drawProp} />
+            <CameraView node={node} seats={seats} zones={zones} mirror={mirror} draw={drawProp} showPoses={showJoints} />
           ) : cam ? (<>
             <div className="row" style={{ marginBottom: 6 }}>
               {cameras.map((c) => (
@@ -345,12 +346,13 @@ export function Approve({
                 </button>
               ))}
             </div>
-            <RemoteLiveView key={cam.cameraId} cam={cam} open={openLive} registered={[]} flagged={moveSeat ? [moveSeat] : []} hidden={[]} draw={drawProp} title={false} />
+            <RemoteLiveView key={cam.cameraId} cam={cam} open={openLive} showPoses={showJoints} registered={[]} flagged={moveSeat ? [moveSeat] : []} hidden={[]} draw={drawProp} title={false} />
           </>) : <p className="muted">연결된 카메라가 없습니다.</p>}
           <div className="row" style={{ marginTop: 8 }}>
             <button className="primary" onClick={() => void runAuto(node ? null : cam?.cameraId ?? null, node ? '이 기기 카메라' : `카메라 ${cam?.camNo ?? ''}`)}>
               {curSeats.length ? '좌석 자동으로 다시 찾기' : '좌석 자동으로 찾기'}
             </button>
+            <button className={showJoints ? 'on' : ''} onClick={() => setShowJoints(!showJoints)}>관절 표시 {showJoints ? '켜짐' : '꺼짐'}</button>
             <label className="muted"><input type="checkbox" checked={manual} onChange={(e) => { setManual(e.target.checked); if (!e.target.checked) setTool('none'); }} /> 직접 그리기 (자동으로 못 찾았거나 고칠 때)</label>
           </div>
           {autoMsg[autoKey] && <p className="muted" style={{ margin: '6px 0 0' }}>{autoMsg[autoKey]}</p>}

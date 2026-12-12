@@ -16,7 +16,8 @@ export function personColor(i: number): string {
 }
 
 /** tracked: 분석 중인 사람의 순번 목록. 어깨 사이에 흰 네모로 표시한다. */
-export function drawPoses(ctx: CanvasRenderingContext2D, frame: PoseFrame | null, tracked: number[] = []): void {
+/** dimAlpha: 기준 미만(가려진) 관절의 투명도. 감독관 영상에서는 영상 위에서도 보이게 진하게 그린다 */
+export function drawPoses(ctx: CanvasRenderingContext2D, frame: PoseFrame | null, tracked: number[] = [], dimAlpha = DIM_ALPHA): void {
   const { width: w, height: h } = ctx.canvas;
   if (!frame) return;
 
@@ -45,7 +46,7 @@ export function drawPoses(ctx: CanvasRenderingContext2D, frame: PoseFrame | null
       const pa = pose.landmarks[a];
       const pb = pose.landmarks[b];
       if (!pa || !pb) continue;
-      ctx.globalAlpha = isVisible(pa, config) && isVisible(pb, config) ? 1 : DIM_ALPHA;
+      ctx.globalAlpha = isVisible(pa, config) && isVisible(pb, config) ? 1 : dimAlpha;
       ctx.beginPath();
       ctx.moveTo(pa.x * w, pa.y * h);
       ctx.lineTo(pb.x * w, pb.y * h);
@@ -56,7 +57,7 @@ export function drawPoses(ctx: CanvasRenderingContext2D, frame: PoseFrame | null
       const p = pose.landmarks[i];
       if (!p) continue;
       const visible = isVisible(p, config);
-      ctx.globalAlpha = visible ? 1 : DIM_ALPHA;
+      ctx.globalAlpha = visible ? 1 : dimAlpha;
       ctx.beginPath();
       ctx.arc(p.x * w, p.y * h, r, 0, Math.PI * 2);
       if (visible) {

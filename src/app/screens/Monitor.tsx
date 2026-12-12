@@ -192,7 +192,7 @@ export function Monitor(p: {
               <strong>실시간 영상</strong>
               <span className="muted">{live.seatId ? `${seatLabel(live.seatId)} 위치 주황 테두리 · ` : ''}저장하지 않음, 열람 기록만 남김</span>
               <span className="spacer" style={{ flex: 1 }} />
-              <label className="muted"><input type="checkbox" checked={showJoints} onChange={(e) => setShowJoints(e.target.checked)} /> 관절 표시</label>
+              <button className={showJoints ? 'on' : ''} onClick={() => setShowJoints(!showJoints)}>관절 표시 {showJoints ? '켜짐' : '꺼짐'}</button>
               <button onClick={() => { setLive(null); p.onLiveView(false, live.seatId); }}>닫기</button>
             </div>
             <div className="livegrid">
