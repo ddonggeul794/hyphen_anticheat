@@ -2,13 +2,16 @@ import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
 import { config } from '../../engine/config';
 import type { SeatArea, Rect } from '../../engine/seats';
 import type { CameraNode, SeatStatus } from '../CameraNode';
+import { camNoOfSeat } from '../cameras';
 import { CameraView } from '../components/CameraView';
+import { RemoteLiveView } from '../components/RemoteLiveView';
+import type { LiveState } from '../live';
 import { Trajectory } from '../components/Trajectory';
 import {
   formatClock, remainingMs, RESULT_TEXT, seatTone, seatViewsAt,
   type ExamClock, type ExamInfo, type LogCode, type LogEntry, type ReviewResult,
 } from '../model';
-import { seatLabel } from './Setup';
+import { seatLabel, type RemoteCamera } from './Setup';
 
 // 시험 중 모니터링 (SPEC 5.2): 상단 정보·버튼, 가운데 좌석 지도, 오른쪽 이벤트 로그(신호 팝업이 덮음), 아래 타임라인.
 
@@ -17,9 +20,12 @@ const GROUP_TEXT = { head: '머리', leftArm: '왼팔', rightArm: '오른팔' } 
 export type ExceptionInput = { code: LogCode; seatId?: string; minutes?: number; text?: string };
 
 export function Monitor(p: {
-  /** 같은 기기 카메라일 때만 있음. 다른 기기 카메라는 실시간 영상을 보낼 수 없다 (예정) */
+  /** 같은 기기 카메라일 때만 있음 */
   node: CameraNode | null;
-  /** 카메라 설명 (예: "다른 기기 · 정면") */
+  /** 다른 기기 카메라들 (실시간 영상은 감독관이 열 때만 직접 연결) */
+  cameras: RemoteCamera[];
+  openLive: (cameraId: string, onState: (s: LiveState) => void) => () => void;
+  /** 카메라 설명 (예: "2대 · 1 정면, 2 창가") */
   cameraText: string;
   info: ExamInfo;
   seats: SeatArea[];
@@ -58,6 +64,7 @@ export function Monitor(p: {
     [p.logs],
   );
   const current = queue[0] ?? null;
+  const liveFlagged = live?.seatId ? [live.seatId] : p.seats.filter((s) => views[s.id]?.pending.length).map((s) => s.id);
   const occluded = new Set(p.status.filter((s) => s.hiddenSince !== null && s.mode === 'active').map((s) => s.seatId));
 
   // 새 팝업이 뜨면 휴대폰은 진동 (소리 없음)
@@ -68,8 +75,10 @@ export function Monitor(p: {
   }, [current]);
 
   const remain = remainingMs(p.clock, p.now);
+  const camCols = [...new Set(p.seats.map((s) => camNoOfSeat(s.id)))].sort((a, b) => a - b);
+  const hasCamera = !!p.node || p.cameras.length > 0;
   const openLive = (seatId: string | null) => {
-    if (!p.node) return;
+    if (!hasCamera) return;
     setLive({ seatId });
     p.onLiveView(true, seatId);
   };
@@ -79,7 +88,7 @@ export function Monitor(p: {
       <div className="mon-top">
         <div>
           <strong>{p.info.subject}</strong> · {p.info.room} · 응시 {p.info.examinees}명
-          <div className="muted">감시 좌석 {p.registered.length} · 카메라 1대 ({p.cameraText})</div>
+          <div className="muted">감시 좌석 {p.registered.length} · 카메라 {p.cameraText}</div>
         </div>
         <div className="clock" title="남은 시간">{p.paused ? '정지' : formatClock(Math.max(0, remain))}</div>
         {p.paused && <button className="primary" onClick={p.onResume}>시험 재개</button>}
@@ -87,7 +96,7 @@ export function Monitor(p: {
         <button className={p.patrol ? 'on' : ''} onClick={p.onPatrol} title="켜면 짧은 가림 경보를 늦게 띄운다. 반복 동작 감지는 그대로">
           순회 중 {p.patrol ? '켜짐' : '꺼짐'}
         </button>
-        <LiveButton node={p.node} onClick={() => openLive(null)}>실시간 영상</LiveButton>
+        <button disabled={!hasCamera} onClick={() => openLive(null)}>실시간 영상</button>
         <button onClick={() => setExcOpen(true)}>예외 상황</button>
         {confirmEnd
           ? <><button className="danger" onClick={p.onEnd}>정말 종료</button><button onClick={() => setConfirmEnd(false)}>취소</button></>
@@ -101,13 +110,20 @@ export function Monitor(p: {
             <button onClick={() => setViewAt(null)}>지금으로</button>
           </div>
         )}
+        {camCols.length > 1 && camCols.map((n, i) => (
+          <div key={n} className="muted" style={{ position: 'absolute', top: 4, left: `${8 + (i / camCols.length) * 84}%`, fontSize: 12 }}>
+            카메라 {n}{p.cameras.find((c) => c.camNo === n) ? ` · ${p.cameras.find((c) => c.camNo === n)!.name}` : ''}
+          </div>
+        ))}
         {p.seats.map((s) => {
           const v = views[s.id]!;
           const tone = p.registered.includes(s.id)
             ? seatTone(v, viewAt === null && occluded.has(s.id))
             : { tone: 'dashed' as const, label: '빈 좌석 (감시 안 함)' };
           const blink = current?.seatId === s.id && viewAt === null;
-          const cx = s.rect.x + s.rect.w / 2;
+          // 카메라가 여러 대면 지도를 카메라 수만큼 세로로 나눠, 카메라마다 자기 칸에 좌석을 놓는다
+          const col = camCols.indexOf(camNoOfSeat(s.id));
+          const cx = (Math.max(0, col) + s.rect.x + s.rect.w / 2) / camCols.length;
           const cy = s.rect.y + s.rect.h / 2;
           return (
             <div
@@ -128,7 +144,7 @@ export function Monitor(p: {
             <strong>{seatLabel(selSeat)}</strong>
             <span className="muted">{seatTone(views[selSeat]!, occluded.has(selSeat)).label}
               {views[selSeat]!.extendMin > 0 && ` · 이 좌석 남은 시간 ${formatClock(Math.max(0, remainingMs(p.clock, p.now, views[selSeat]!.extendMin)))}`}</span>
-            <LiveButton node={p.node} onClick={() => openLive(selSeat)}>이 좌석 실시간 영상</LiveButton>
+            <button disabled={!hasCamera} onClick={() => openLive(selSeat)}>이 좌석 실시간 영상</button>
             {views[selSeat]!.awaitingReturnAck && viewAt === null && <button className="primary" onClick={() => p.onReturnAck(selSeat)}>복귀 확인</button>}
             <button onClick={() => setSelSeat(null)}>닫기</button>
           </div>
@@ -161,29 +177,41 @@ export function Monitor(p: {
             </div>
           ))}
         </div>
-        {current && <SignalPopup key={current.id} log={current} left={queue.length - 1} onReview={p.onReview} node={p.node} onLive={() => openLive(current.seatId ?? null)} />}
+        {current && <SignalPopup key={current.id} log={current} left={queue.length - 1} onReview={p.onReview} canLive={hasCamera} onLive={() => openLive(current.seatId ?? null)} />}
       </div>
 
       <div className="mon-bottom">
         <Timeline logs={p.logs} nowAt={p.nowAt} viewAt={viewAt} onView={setViewAt} />
       </div>
 
-      {live && p.node && (
+      {live && hasCamera && (
         <div className="modal-bg">
-          <div className="modal">
+          <div className="modal" style={{ width: 'min(1200px, 96vw)' }}>
             <div className="row" style={{ marginBottom: 8 }}>
               <strong>실시간 영상</strong>
-              <span className="muted">{p.cameraText}{live.seatId ? ` · ${seatLabel(live.seatId)} 위치 주황 테두리` : ''} · 저장하지 않음, 열람 기록만 남김</span>
+              <span className="muted">{live.seatId ? `${seatLabel(live.seatId)} 위치 주황 테두리 · ` : ''}저장하지 않음, 열람 기록만 남김</span>
               <span className="spacer" style={{ flex: 1 }} />
               <button onClick={() => { setLive(null); p.onLiveView(false, live.seatId); }}>닫기</button>
             </div>
-            <CameraView
-              node={p.node} seats={p.seats} zones={p.zones} mirror={false} showPoses={false}
-              registered={p.registered}
-              flagged={live.seatId ? [live.seatId] : p.seats.filter((s) => views[s.id]!.pending.length).map((s) => s.id)}
-              hidden={[...occluded]}
-            />
-            <p className="muted"><span className="planned">확장</span> 다른 기기 카메라 영상을 함께 나눠 보는 기능은 예정입니다.</p>
+            <div className="livegrid">
+              {p.node && (
+                <div className="livetile">
+                  <div className="row" style={{ marginBottom: 4 }}><strong>이 기기 카메라</strong><span className="muted">{p.cameraText}</span></div>
+                  <CameraView
+                    node={p.node} seats={p.seats} zones={p.zones} mirror={false} showPoses={false}
+                    registered={p.registered} flagged={liveFlagged} hidden={[...occluded]}
+                  />
+                </div>
+              )}
+              {p.cameras.map((c) => (
+                <RemoteLiveView
+                  key={c.cameraId} cam={c} open={p.openLive} registered={p.registered}
+                  flagged={liveFlagged.filter((id) => camNoOfSeat(id) === c.camNo)}
+                  hidden={[...occluded].filter((id) => camNoOfSeat(id) === c.camNo)}
+                />
+              ))}
+            </div>
+            {p.cameras.length > 0 && <p className="muted" style={{ margin: '8px 0 0' }}>다른 기기 영상은 이 창이 열린 동안만 두 기기가 직접 연결해 보여줍니다 (중계 서버를 거치지 않음). 연결이 안 되면 두 기기를 같은 와이파이에 연결하세요.</p>}
           </div>
         </div>
       )}
@@ -193,14 +221,8 @@ export function Monitor(p: {
   );
 }
 
-/** 다른 기기 카메라면 영상이 이 기기로 오지 않으므로 "예정"으로 막는다 */
-function LiveButton({ node, onClick, children }: { node: CameraNode | null; onClick: () => void; children: string }) {
-  if (node) return <button onClick={onClick}>{children}</button>;
-  return <button disabled title="다른 기기 카메라의 실시간 영상 보기는 예정입니다 (영상은 카메라 기기 밖으로 보내지 않음)">{children} <span className="planned">예정</span></button>;
-}
-
-function SignalPopup({ log, left, onReview, onLive, node }: {
-  node: CameraNode | null;
+function SignalPopup({ log, left, onReview, onLive, canLive }: {
+  canLive: boolean;
   log: LogEntry;
   left: number;
   onReview: (log: LogEntry, r: ReviewResult, memo: string) => void;
@@ -228,7 +250,7 @@ function SignalPopup({ log, left, onReview, onLive, node }: {
           <Trajectory group={sig.group} centroid={sig.centroid} />
         </div>
       )}
-      <LiveButton node={node} onClick={onLive}>이 좌석 실시간 영상</LiveButton>
+      <button disabled={!canLive} onClick={onLive}>이 좌석 실시간 영상</button>
       <textarea placeholder="메모 (선택)" value={memo} onChange={(e) => setMemo(e.target.value)} rows={2} />
       <div className="results">
         <button onClick={() => onReview(log, 'ok', memo)}>이상 없음</button>

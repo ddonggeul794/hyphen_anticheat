@@ -3,8 +3,10 @@ import type { Rect, SeatArea } from '../engine/seats';
 import { RESOLUTIONS, type CameraChoice } from '../shared/camera';
 import { RELAY_ERROR_TEXT, RelayClient, wakeRelay, type RelayEvent, type RelayState, type RoomInfo } from '../shared/relay';
 import { config } from '../engine/config';
-import { CameraNode, type NodeEvent, type SeatStatus } from './CameraNode';
-import { LocalLink, RemoteLink, type CameraLink } from './link';
+import { CameraNode, type NodeEvent } from './CameraNode';
+import { mergeStatus, seatPrefix, type CameraStatus } from './cameras';
+import { LiveReceiver, type LiveState } from './live';
+import { LocalLink, MultiLink, RemoteLink } from './link';
 import type { CameraReport } from './protocol';
 import {
   elapsedMs, logId, newClock, pauseClock, RESULT_TEXT, resumeClock,
@@ -17,14 +19,14 @@ import { Summary } from './screens/Summary';
 import './app.css';
 
 // 앱 빌드 (감독관 화면). 흐름: 로그인 → 시험 정보 → 카메라 연결 → 인식 확인·승인 → 기준 수집 → 시험 중 → 종료 (SPEC 5.1).
-// 카메라는 두 가지: 연결 코드로 붙은 다른 기기(중계 서버로 신호만 받음, 단계 7) 또는 이 기기 카메라(단계 6).
-// 화면은 어느 쪽이든 CameraLink로 명령을 보내고 NodeEvent만 받는다. 카메라는 한 대만 쓴다 (여러 대 동시 분석은 예정).
+// 카메라는 두 가지: 연결 코드로 붙은 다른 기기 여러 대(중계 서버로 신호만 받음, 최대 config.maxCameras) 또는 이 기기 카메라 한 대.
+// 화면은 MultiLink 하나로 명령을 보내고 NodeEvent만 받는다. 카메라마다 좌석을 따로 그리고, 좌석 id에 카메라 번호를 붙여 구분한다 (cameras.ts).
 // 기준값은 src/engine/config.ts에서 읽는다 (개발 빌드에서 정한 값으로 고정).
 
 type Screen = 'login' | 'exam' | 'camera' | 'approve' | 'baseline' | 'monitor' | 'summary';
-type Status = { seats: SeatStatus[]; people: number; inSeats: number; fps: number };
+type Status = CameraStatus;
 
-const CAMERA_ID = 'cam-1';
+const CAMERA_ID = 'local';
 const GROUP_TEXT = { head: '머리', leftArm: '왼팔', rightArm: '오른팔' } as const;
 
 export function App() {
@@ -39,13 +41,19 @@ function Supervisor({ onCameraMode }: { onCameraMode: () => void }) {
   const [info, setInfo] = useState<ExamInfo | null>(null);
 
   const nodeRef = useRef<CameraNode | null>(null);
-  const linkRef = useRef<CameraLink | null>(null);
+  const linkRef = useRef<MultiLink>(new MultiLink());
+  /** 다른 기기 카메라에 붙인 번호 (1부터, 붙은 차례) */
+  const camNoRef = useRef(0);
+  const statusByCam = useRef<Record<string, Status>>({});
+  const liveRef = useRef(new Map<string, LiveReceiver>());
   const [connected, setConnected] = useState(false);
   const relayRef = useRef<RelayClient | null>(null);
   const [room, setRoom] = useState<RoomInfo | null>(null);
   const [relayState, setRelayState] = useState<RelayState>('closed');
   const [relayError, setRelayError] = useState<string | null>(null);
-  const [remote, setRemote] = useState<RemoteCamera | null>(null);
+  const [remotes, setRemotes] = useState<RemoteCamera[]>([]);
+  const remotesRef = useRef(remotes);
+  remotesRef.current = remotes;
   const approvedRef = useRef(false);
   const [modelInfo, setModelInfo] = useState('');
   const [camError, setCamError] = useState<string | null>(null);
@@ -85,9 +93,10 @@ function Supervisor({ onCameraMode }: { onCameraMode: () => void }) {
   }, []);
 
   // ---- 카메라 기기에서 오는 이벤트 (단계 7에서는 중계 서버로 받는다) ----
-  const onNodeEvent = (e: NodeEvent) => {
+  const onNodeEvent = (e: NodeEvent, cameraId = CAMERA_ID) => {
     if (e.type === 'status') {
-      setStatus({ seats: e.seats, people: e.people, inSeats: e.inSeats, fps: e.fps });
+      statusByCam.current[cameraId] = { seats: e.seats, people: e.people, inSeats: e.inSeats, fps: e.fps };
+      setStatus(mergeStatus(Object.values(statusByCam.current)));
       if (screenRef.current === 'baseline') {
         for (const s of e.seats) {
           const r = (seenRef.current[s.seatId] ??= { seen: 0, total: 0 });
@@ -145,51 +154,106 @@ function Supervisor({ onCameraMode }: { onCameraMode: () => void }) {
   screenRef.current = screen;
 
   const node = () => (nodeRef.current ??= new CameraNode(CAMERA_ID, (e) => handlerRef.current(e)));
-  const link = () => linkRef.current!;
+  const link = () => linkRef.current;
+  const localUsed = () => link().list().some((l) => l.kind === 'local');
+
+  /** 승인 전에는 카메라 기기에서 그린 좌석을 모아 보여준다 */
+  const updateRemote = (cameraId: string, f: (r: RemoteCamera) => RemoteCamera) => {
+    const next = remotesRef.current.map((r) => (r.cameraId === cameraId ? f(r) : r));
+    remotesRef.current = next;
+    setRemotes(next);
+    if (!approvedRef.current) setSeats(next.flatMap((r) => r.seats));
+  };
+
+  const removeRemote = (cameraId: string) => {
+    relayRef.current?.send({ cmd: 'reject', reason: '감독관이 이 카메라를 뺐습니다.' }, cameraId);
+    relayRef.current?.kick(cameraId);
+    link().remove(cameraId);
+    delete statusByCam.current[cameraId];
+    setStatus(mergeStatus(Object.values(statusByCam.current)));
+    const name = remotesRef.current.find((r) => r.cameraId === cameraId)?.name ?? cameraId;
+    const next = remotesRef.current.filter((r) => r.cameraId !== cameraId);
+    remotesRef.current = next;
+    setRemotes(next);
+    setSeats(next.flatMap((r) => r.seats));
+    addLog({ kind: 'camera', code: 'camera_off', text: `카메라 뺌: 다른 기기 (${name})` });
+  };
+
+  /** 다른 기기 카메라의 실시간 영상 열기 (닫는 함수를 돌려준다) */
+  const openLive = (cameraId: string, onState: (s: LiveState) => void): (() => void) => {
+    const rl = link().get(cameraId);
+    if (!(rl instanceof RemoteLink)) {
+      onState({ phase: 'error', stream: null, error: '카메라를 찾을 수 없습니다.' });
+      return () => undefined;
+    }
+    const rec = new LiveReceiver((c) => rl.sendNow(c), onState);
+    liveRef.current.set(rec.sid, rec);
+    rec.open();
+    return () => {
+      rec.close();
+      liveRef.current.delete(rec.sid);
+    };
+  };
 
   // ---- 중계 서버 (연결 코드로 붙은 카메라 기기) ----
   const onRelay = (e: RelayEvent) => {
     const relay = relayRef.current;
-    const rl = linkRef.current instanceof RemoteLink ? linkRef.current : null;
+    const reject = (cameraId: string, reason: string) => {
+      relay?.send({ cmd: 'reject', reason }, cameraId);
+      relay?.kick(cameraId);
+    };
     switch (e.t) {
       case 'state': setRelayState(e.state); break;
       case 'room': setRoom(e.room); setRelayError(null); break;
-      case 'peer':
+      case 'peer': {
+        const known = link().get(e.cameraId);
+        const rl = known instanceof RemoteLink ? known : null;
         if (e.on) {
-          if (!linkRef.current) {
-            const r = new RemoteLink(e.cameraId, () => relayRef.current, (ev) => handlerRef.current(ev));
-            linkRef.current = r;
-            r.setOnline(true);
-            setRemote({ cameraId: e.cameraId, name: e.name, on: true, cameraOpen: false, size: { w: 0, h: 0 }, model: '' });
-            addLog({ kind: 'camera', code: 'camera_on', text: `카메라 연결: 다른 기기 (${e.name})` });
-          } else if (rl && rl.cameraId === e.cameraId) {
+          if (rl) {
             rl.setOnline(true);
-            setRemote((r) => (r ? { ...r, on: true } : r));
+            updateRemote(e.cameraId, (r) => ({ ...r, on: true }));
             addLog({ kind: 'camera', code: 'camera_on', text: `카메라 기기 다시 연결됨 (${e.name})` });
+          } else if (localUsed()) {
+            reject(e.cameraId, '감독관 화면이 이 기기 카메라로 진행 중이라 다른 기기 카메라를 받지 않습니다');
+          } else if (approvedRef.current) {
+            reject(e.cameraId, '시험이 이미 시작돼 새 카메라를 붙일 수 없습니다');
+          } else if (remotesRef.current.length >= config.maxCameras) {
+            reject(e.cameraId, `카메라는 최대 ${config.maxCameras}대까지 붙일 수 있습니다`);
           } else {
-            // 카메라는 한 대만: 나중에 들어온 카메라는 돌려보낸다
-            relay?.send({ cmd: 'reject', reason: '다른 카메라가 이미 연결돼 있습니다 (카메라는 한 대만 씁니다)' }, e.cameraId);
-            relay?.kick(e.cameraId);
+            const camNo = ++camNoRef.current;
+            const r = new RemoteLink(e.cameraId, () => relayRef.current, (ev) => handlerRef.current(ev, e.cameraId), seatPrefix(camNo));
+            link().add(r);
+            r.setOnline(true);
+            const next = [...remotesRef.current, { cameraId: e.cameraId, camNo, name: e.name, on: true, cameraOpen: false, size: { w: 0, h: 0 }, model: '', seats: [], zones: [] }];
+            remotesRef.current = next;
+            setRemotes(next);
+            addLog({ kind: 'camera', code: 'camera_on', text: `카메라 ${camNo} 연결: 다른 기기 (${e.name})` });
           }
-        } else if (rl && rl.cameraId === e.cameraId) {
+        } else if (rl) {
           rl.setOnline(false);
-          setRemote((r) => (r ? { ...r, on: false } : r));
-          addLog({ kind: 'camera', code: 'camera_off', text: `카메라 기기 연결 끊김 (${e.name}) · 다시 연결될 때까지 신호를 받을 수 없음` });
+          updateRemote(e.cameraId, (r) => ({ ...r, on: false }));
+          addLog({ kind: 'camera', code: 'camera_off', text: `카메라 기기 연결 끊김 (${e.name}) · 다시 연결될 때까지 그 카메라 좌석의 신호를 받을 수 없음` });
         }
         break;
-      case 'msg':
-        if (rl && e.from === rl.cameraId) {
-          const r = e.data as CameraReport;
-          if (r.type === 'setup') {
-            setRemote((x) => (x ? { ...x, name: r.name, cameraOpen: r.cameraOpen, size: r.size, model: r.model } : x));
-            if (!approvedRef.current) {
-              setSeats(r.seats);
-              setZones(r.zones);
-            }
-          }
-          rl.receive(r);
+      }
+      case 'msg': {
+        const known = link().get(e.from);
+        if (!(known instanceof RemoteLink)) break;
+        const r = e.data as CameraReport;
+        if (r.type === 'setup') {
+          const pre = known.prefix;
+          updateRemote(e.from, (x) => ({
+            ...x, name: r.name, cameraOpen: r.cameraOpen, size: r.size, model: r.model,
+            ...(approvedRef.current ? {} : { seats: r.seats.map((s) => ({ ...s, id: pre + s.id })), zones: r.zones }),
+          }));
+        } else if (r.type === 'rtc') {
+          void liveRef.current.get(r.sid)?.onOffer(r.sdp);
+        } else if (r.type === 'live_error') {
+          liveRef.current.get(r.sid)?.onError(r.reason);
         }
+        known.receive(r);
         break;
+      }
       case 'error': setRelayError(RELAY_ERROR_TEXT[e.reason] ?? e.reason); break;
       case 'closed': setRelayError(RELAY_ERROR_TEXT[e.reason] ?? e.reason); setRoom(null); break;
       default: break;
@@ -224,18 +288,19 @@ function Supervisor({ onCameraMode }: { onCameraMode: () => void }) {
   }, [popupSeat]);
 
   useEffect(() => () => {
+    liveRef.current.forEach((r) => r.close());
     nodeRef.current?.dispose();
     relayRef.current?.stop();
   }, []);
 
   // ---- 화면별 동작 ----
   const connect = async (choice: CameraChoice, res: number) => {
-    if (linkRef.current instanceof RemoteLink) return;
+    if (remotesRef.current.length) return;
     setCamError(null);
     const r = RESOLUTIONS[res] ?? RESOLUTIONS[0];
     try {
       setModelInfo(await node().open(choice, r.width, r.height, import.meta.env.BASE_URL));
-      linkRef.current = new LocalLink(node());
+      if (!localUsed()) link().add(new LocalLink(node()));
       setConnected(true);
       addLog({ kind: 'camera', code: 'camera_on', text: `카메라 연결: 이 기기 (${direction}, ${node().size.w}×${node().size.h})` });
     } catch (err) {
@@ -359,9 +424,11 @@ function Supervisor({ onCameraMode }: { onCameraMode: () => void }) {
 
   const end = () => {
     const t = performance.now();
+    liveRef.current.forEach((r) => r.close());
+    liveRef.current.clear();
     setClock((c) => resumeClock({ ...c, endedAt: t }, t));
     addLog({ kind: 'system', code: 'exam_end', text: '시험 종료' }, t);
-    linkRef.current?.end();
+    link().end();
     // 시험이 끝나면 방을 닫는다 → 연결 코드 만료, 카메라 기기도 종료
     const relay = relayRef.current;
     relayRef.current = null;
@@ -373,11 +440,13 @@ function Supervisor({ onCameraMode }: { onCameraMode: () => void }) {
   const restart = () => {
     nodeRef.current?.dispose();
     nodeRef.current = null;
-    linkRef.current = null;
+    linkRef.current = new MultiLink();
+    camNoRef.current = 0;
+    statusByCam.current = {};
     relayRef.current?.closeRoom();
     relayRef.current = null;
     approvedRef.current = false;
-    setRemote(null);
+    setRemotes([]);
     setRoom(null);
     setRelayError(null);
     examStartRef.current = null;
@@ -402,17 +471,18 @@ function Supervisor({ onCameraMode }: { onCameraMode: () => void }) {
     return (
       <CameraConnect
         user={user} room={room} relayState={relayState} relayError={relayError} onRenew={() => relayRef.current?.renew()} onRetryRelay={startRelay}
-        remote={remote} node={nodeRef.current} localConnected={connected} modelInfo={modelInfo} error={camError} direction={direction}
+        remotes={remotes} onRemove={removeRemote} node={nodeRef.current} localConnected={connected} modelInfo={modelInfo} error={camError} direction={direction}
         setDirection={setDirection} onConnect={(c, r) => void connect(c, r)} onNext={() => setScreen('approve')} />
     );
   }
   if (screen === 'approve') {
-    return <Approve node={linkRef.current?.node ?? null} info={info} seats={seats} setSeats={setSeats} zones={zones} setZones={setZones} status={status} onApprove={approve} />;
+    return <Approve node={link().node} cameras={remotes} info={info} seats={seats} setSeats={setSeats} zones={zones} setZones={setZones} status={status} onApprove={approve} />;
   }
   // 다른 기기 카메라와 연결이 끊겼으면 기준 수집·시험 중 화면 위에 알린다
-  const linkBanner = remote && (relayError || !remote.on || relayState !== 'open') ? (
+  const offCams = remotes.filter((r) => !r.on);
+  const linkBanner = remotes.length && (relayError || offCams.length || relayState !== 'open') ? (
     <div className="linkbar">
-      {relayError ?? (relayState !== 'open' ? '중계 서버에 다시 연결 중…' : `카메라 기기(${remote.name}) 연결 끊김 · 다시 연결되면 그 사이 신호를 받습니다`)}
+      {relayError ?? (relayState !== 'open' ? '중계 서버에 다시 연결 중…' : `카메라 기기(${offCams.map((r) => `${r.camNo} ${r.name}`).join(', ')}) 연결 끊김 · 다시 연결되면 그 사이 신호를 받습니다`)}
       {relayError && <button onClick={startRelay}>새 연결 코드 만들기</button>}
       {relayError && room && <span> 새 코드 <strong>{room.code}</strong> 를 카메라 기기에 입력하세요</span>}
     </div>
@@ -429,8 +499,10 @@ function Supervisor({ onCameraMode }: { onCameraMode: () => void }) {
     return (<>
       {linkBanner}
       <Monitor
-        node={linkRef.current?.node ?? null}
-        cameraText={remote ? `다른 기기 · ${remote.name}${remote.on ? '' : ' · 연결 끊김'}` : `이 기기 · ${direction}`}
+        node={link().node}
+        cameras={remotes}
+        openLive={openLive}
+        cameraText={remotes.length ? `${remotes.length}대 · ${remotes.map((r) => `${r.camNo} ${r.name}${r.on ? '' : '(끊김)'}`).join(', ')}` : `1대 · 이 기기 · ${direction}`}
         info={info} seats={seats} registered={registered} zones={zones} logs={logs} clock={clock} now={now}
         nowAt={atOf(now)} status={status?.seats ?? []} patrol={patrol} paused={paused}
         onReview={review} onException={applyExceptions}

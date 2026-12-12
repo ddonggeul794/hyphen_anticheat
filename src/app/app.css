@@ -103,3 +103,8 @@ h2 { font-size: 17px; margin: 4px 0 10px; }
   .seat .name { font-size: 13px; }
 }
 .linkbar { background: #fde2e2; color: #8a1c1c; border-bottom: 1px solid #f5b5b5; padding: 8px 14px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-weight: 600; }
+
+/* 실시간 영상: 연결된 모든 카메라를 CCTV처럼 나눠 보여준다 */
+.livegrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 10px; }
+.livetile { min-width: 0; }
+.liveover { line-height: 1.4; position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; padding: 12px; color: #fff; background: rgba(0,0,0,0.55); text-align: center; font-weight: 600; }

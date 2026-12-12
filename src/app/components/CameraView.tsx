@@ -2,6 +2,7 @@ import { useEffect, useRef, type PointerEvent } from 'react';
 import { rectFromPoints, type Rect, type SeatArea } from '../../engine/seats';
 import type { Vec2 } from '../../engine/types';
 import { drawPoses, drawSeats } from '../../shared/drawPoses';
+import { seatLabel } from '../cameras';
 import type { CameraNode } from '../CameraNode';
 
 // 카메라 영상 위에 관절 점과 좌석 영역을 그린다. 영상은 화면에 보여주기만 하고 저장하지 않는다.
@@ -67,7 +68,7 @@ export function CameraView({
         flagged: new Set(p.flagged),
         draft: d && p.draw ? { rect: d.rect, kind: p.draw.kind } : null,
         mirror: p.mirror,
-        label: (id) => `${id.replace(/^seat-/, '')}번`,
+        label: seatLabel,
       });
       if (p.showPoses) drawPoses(ctx, node.lastFrame, node.lastSeatFrames.filter((f) => f.poseIndex >= 0).map((f) => f.poseIndex));
     };

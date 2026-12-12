@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { config, landmarkIndices } from '../../engine/config';
 import type { Rect, SeatArea } from '../../engine/seats';
 import { RESOLUTIONS, type CameraChoice } from '../../shared/camera';
+import { seatLabel } from '../cameras';
 import type { CameraNode, SeatStatus } from '../CameraNode';
 import { CameraView } from '../components/CameraView';
 import { InstallCard } from '../components/InstallCard';
@@ -23,7 +24,7 @@ export function Steps({ cur }: { cur: number }) {
   );
 }
 
-export const seatLabel = (id: string) => `${id.replace(/^seat-/, '')}번`;
+export { seatLabel };
 
 // ---------------- 로그인 ----------------
 export function Login({ onLogin, onCameraMode }: { onLogin: (u: User) => void; onCameraMode: () => void }) {
@@ -94,7 +95,12 @@ export function ExamForm({ user, onNext }: { user: User; onNext: (info: ExamInfo
 // ---------------- 카메라 연결 ----------------
 export type RemoteCamera = {
   cameraId: string;
+  /** 감독관 화면에서 붙인 카메라 번호 (1부터) */
+  camNo: number;
   name: string;
+  /** 카메라 기기에서 그린 좌석 (id에 카메라 번호가 붙어 있음) */
+  seats: SeatArea[];
+  zones: Rect[];
   on: boolean;
   cameraOpen: boolean;
   size: { w: number; h: number };
@@ -102,7 +108,7 @@ export type RemoteCamera = {
 };
 
 export function CameraConnect({
-  user, room, relayState, relayError, onRenew, onRetryRelay, remote,
+  user, room, relayState, relayError, onRenew, onRetryRelay, remotes, onRemove,
   node, localConnected, modelInfo, error, direction, setDirection, onConnect, onNext,
 }: {
   user: User;
@@ -111,8 +117,9 @@ export function CameraConnect({
   relayError: string | null;
   onRenew: () => void;
   onRetryRelay: () => void;
-  /** 연결 코드로 붙은 카메라 기기 (한 대) */
-  remote: RemoteCamera | null;
+  /** 연결 코드로 붙은 카메라 기기들 (최대 config.maxCameras) */
+  remotes: RemoteCamera[];
+  onRemove: (cameraId: string) => void;
   /** 이 기기 카메라 */
   node: CameraNode | null;
   localConnected: boolean;
@@ -133,7 +140,8 @@ export function CameraConnect({
     return () => clearInterval(id);
   }, []);
   const left = room ? Math.max(0, room.expiresAt - now) : 0;
-  const ready = (remote?.on && remote.cameraOpen) || localConnected;
+  const remoteReady = remotes.length > 0 && remotes.every((r) => r.on && r.cameraOpen);
+  const ready = remoteReady || localConnected;
   const dot = (ok: boolean) => <span style={{ color: ok ? 'var(--ok)' : 'var(--lost)' }}>●</span>;
   return (
     <div className="page" style={{ maxWidth: 820 }}>
@@ -167,23 +175,23 @@ export function CameraConnect({
             <p className="muted" style={{ margin: 0 }}>비우고 저장하면 기본 주소로 돌아갑니다. 카메라 기기에도 같은 주소를 넣어야 합니다.</p>
           </details>
           <p className="muted" style={{ margin: '6px 0 0' }}>
-            카메라로 쓸 휴대폰·태블릿에서 이 앱 주소를 열고 [이 기기를 카메라로 쓰기] → 코드를 입력합니다. 좌석 영역은 카메라 기기 화면에서 그립니다.
-            영상은 카메라 기기 밖으로 나가지 않고, 의심 신호와 좌석 상태만 옵니다.
+            카메라로 쓸 휴대폰·태블릿에서 이 앱 주소를 열고 [이 기기를 카메라로 쓰기] → 코드를 입력합니다. 같은 코드로 최대 {config.maxCameras}대까지 붙일 수 있고,
+            카메라마다 그 기기 화면에서 맡을 좌석 영역을 그립니다. 평소에는 의심 신호와 좌석 상태만 오고, 영상은 [실시간 영상]을 누른 동안에만 두 기기가 직접 연결해 보여줍니다 (저장 안 함).
           </p>
         </div>
 
         <table className="seatlist">
           <thead><tr><th>연결된 카메라</th><th>방향</th><th>상태</th><th>담당 좌석</th></tr></thead>
           <tbody>
-            {!remote && !localConnected && <tr><td colSpan={4} className="muted">아직 연결된 카메라가 없습니다.</td></tr>}
-            {remote && (
-              <tr>
-                <td>다른 기기 ({remote.cameraId})</td>
+            {!remotes.length && !localConnected && <tr><td colSpan={4} className="muted">아직 연결된 카메라가 없습니다.</td></tr>}
+            {remotes.map((remote) => (
+              <tr key={remote.cameraId}>
+                <td>카메라 {remote.camNo} · 다른 기기</td>
                 <td>{remote.name}</td>
                 <td>{dot(remote.on && remote.cameraOpen)} {!remote.on ? '연결 끊김' : remote.cameraOpen ? `연결됨 · ${remote.size.w}×${remote.size.h} · ${remote.model}` : '연결됨 · 카메라 열기 기다리는 중'}</td>
-                <td>카메라 기기에서 지정</td>
+                <td style={{ whiteSpace: 'nowrap' }}>{remote.seats.length ? `${remote.seats.length}석` : '카메라 기기에서 지정'} <button onClick={() => onRemove(remote.cameraId)}>빼기</button></td>
               </tr>
-            )}
+            ))}
             {localConnected && node && (
               <tr>
                 <td>이 기기 카메라</td>
@@ -194,6 +202,8 @@ export function CameraConnect({
             )}
           </tbody>
         </table>
+
+        {remotes.length > 1 && <p className="muted" style={{ margin: 0 }}>카메라마다 맡은 좌석을 따로 분석합니다. 좌석 영역이 겹치지 않게 그리세요. <span className="planned">예정</span> 한 좌석을 두 방향 카메라로 함께 보는 분석(한쪽이 가려져도 이어 감시)은 예정입니다.</p>}
 
         <details open={!!error}>
           <summary className="muted">다른 기기 없이 이 기기 카메라로 진행 (감독관 화면과 카메라가 같은 기기)</summary>
@@ -210,12 +220,15 @@ export function CameraConnect({
               </select>
             </label>
             <label className="field">방향 이름<input value={direction} onChange={(e) => setDirection(e.target.value)} style={{ width: 120 }} /></label>
-            <button className="primary" disabled={!!remote} onClick={() => onConnect(choice, res)} style={{ alignSelf: 'end' }}>{localConnected ? '다시 연결' : '이 기기 카메라 연결'}</button>
+            <button className="primary" disabled={remotes.length > 0} onClick={() => onConnect(choice, res)} style={{ alignSelf: 'end' }}>{localConnected ? '다시 연결' : '이 기기 카메라 연결'}</button>
           </div>
-          {remote && <p className="muted">다른 기기 카메라가 연결돼 있어 쓸 수 없습니다. 카메라는 한 대만 씁니다 (여러 대 동시 분석은 예정).</p>}
+          {remotes.length > 0 && <p className="muted">다른 기기 카메라가 연결돼 있어 쓸 수 없습니다. 이 기기 카메라는 다른 기기 없이 한 대로 진행할 때만 씁니다.</p>}
           {error && <p className="bad">{error} → [다시 연결]을 누르세요.</p>}
         </details>
-        <div className="row"><button className="primary" disabled={!ready} onClick={onNext}>다음: 인식 확인</button></div>
+        <div className="row">
+          <button className="primary" disabled={!ready} onClick={onNext}>다음: 인식 확인</button>
+          {remotes.length > 0 && !remoteReady && <span className="muted">모든 카메라가 연결되고 카메라를 연 뒤 넘어갈 수 있습니다 (안 쓰는 카메라는 [빼기]).</span>}
+        </div>
       </div>
     </div>
   );
@@ -225,10 +238,12 @@ export function CameraConnect({
 type Tool = 'none' | 'seat' | 'zone' | 'move';
 
 export function Approve({
-  node, info, seats, setSeats, zones, setZones, status, onApprove,
+  node, cameras, info, seats, setSeats, zones, setZones, status, onApprove,
 }: {
   /** 같은 기기 카메라면 영상 위에서 그린다. 다른 기기 카메라면(null) 그 기기에서 그린 좌석 배치만 보인다 */
   node: CameraNode | null;
+  /** 다른 기기 카메라들 (카메라마다 좌석 배치를 따로 보여준다) */
+  cameras: RemoteCamera[];
   info: ExamInfo;
   seats: SeatArea[];
   setSeats: (s: SeatArea[]) => void;
@@ -286,7 +301,17 @@ export function Approve({
             {tool === 'move' && (moveSeat ? `${seatLabel(moveSeat)} 영역을 다시 그리세요.` : '배치표와 다른 자리에 앉은 경우: 오른쪽 목록에서 좌석을 고르고 실제 자리에 영역을 다시 그립니다.')}
             {tool === 'none' && '그리기 꺼짐.'}
           </p>
-        </div> : <SeatLayout seats={seats} zones={zones} status={status?.seats ?? []} />}
+        </div> : (
+          <div className="stack">
+            {cameras.map((c) => (
+              <div key={c.cameraId}>
+                <strong>카메라 {c.camNo} · {c.name}</strong>
+                <SeatLayout seats={c.seats} zones={c.zones} status={status?.seats ?? []} />
+              </div>
+            ))}
+            <p className="muted" style={{ margin: 0 }}>좌석 영역은 카메라 기기 화면에서 그리고 고칩니다. 이 화면에는 영상이 오지 않습니다 (좌석 배치와 인식 결과 숫자만).</p>
+          </div>
+        )}
         <div className="panel stack" style={{ alignContent: 'start' }}>
           <div>
             <strong style={{ fontSize: 20 }}>인식 {status?.inSeats ?? 0}명</strong> / 응시 {info.examinees}명
@@ -353,7 +378,6 @@ function SeatLayout({ seats, zones, status }: { seats: SeatArea[]; zones: Rect[]
           );
         })}
       </svg>
-      <p className="muted">좌석 영역은 카메라 기기 화면에서 그리고 고칩니다. 이 화면에는 영상이 오지 않습니다 (좌석 배치와 인식 결과 숫자만).</p>
     </div>
   );
 }

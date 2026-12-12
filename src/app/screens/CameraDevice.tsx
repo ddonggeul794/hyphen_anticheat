@@ -5,12 +5,13 @@ import { RELAY_ERROR_TEXT, RelayClient, relayUrl, setRelayUrl, wakeRelay, type R
 import { CameraNode, type NodeEvent } from '../CameraNode';
 import { CameraView } from '../components/CameraView';
 import { InstallCard } from '../components/InstallCard';
+import { LiveSender } from '../live';
 import { mustDeliver, type CameraCommand, type CameraReport, type CameraReportBody } from '../protocol';
 import { seatLabel } from './Setup';
 
 // 카메라 기기 화면 (단계 7): 휴대폰·태블릿·노트북을 교실 카메라로 쓴다.
 // 감독관 화면의 연결 코드를 넣으면 중계 서버로 이어진다. 분석은 이 기기 안에서 하고, 보내는 것은 의심 신호·좌석 상태·좌석 영역뿐이다.
-// 영상은 이 기기 화면에만 보이고 어디로도 보내거나 저장하지 않는다.
+// 영상은 저장하지 않는다. 감독관이 [실시간 영상]을 누른 동안에만 감독관 화면과 직접(WebRTC) 연결해 보여주고, 그때는 이 화면에 표시한다.
 
 type Phase = 'setup' | 'baseline' | 'exam' | 'paused' | 'ended';
 const PHASE_TEXT: Record<Phase, string> = {
@@ -47,6 +48,7 @@ export function CameraDevice({ onBack }: { onBack: () => void }) {
   const [phase, setPhase] = useState<Phase>('setup');
   const [status, setStatus] = useState<{ people: number; inSeats: number; fps: number } | null>(null);
   const [queued, setQueued] = useState(0);
+  const [watching, setWatching] = useState(0);
 
   const relayRef = useRef<RelayClient | null>(null);
   const nodeRef = useRef<CameraNode | null>(null);
@@ -79,6 +81,9 @@ export function CameraDevice({ onBack }: { onBack: () => void }) {
     report({ type: 'setup', seats: l.seats, zones: l.zones, size: n?.size ?? { w: 0, h: 0 }, model: l.modelInfo, name: l.name, cameraOpen: l.cameraOpen });
   };
 
+  const senderRef = useRef<LiveSender | null>(null);
+  const sender = () => (senderRef.current ??= new LiveSender((r) => report(r), setWatching));
+
   const node = () => (nodeRef.current ??= new CameraNode('local', (e: NodeEvent) => {
     if (e.type === 'status') setStatus({ people: e.people, inSeats: e.inSeats, fps: e.fps });
     report(e);
@@ -110,12 +115,18 @@ export function CameraDevice({ onBack }: { onBack: () => void }) {
       case 'setPaused': n?.setPaused(c.on); setPhase(c.on ? 'paused' : 'exam'); break;
       case 'setPatrol': n?.setPatrol(c.on); break;
       case 'setChecking': n?.setChecking(c.seatId, c.on); break;
+      case 'live':
+        if (c.on) void sender().start(c.sid, n?.mediaStream ?? null);
+        else sender().stop(c.sid);
+        break;
+      case 'rtc': void sender().answer(c.sid, c.sdp); break;
       case 'reject':
         setError(`감독관 화면이 연결을 받지 않았습니다: ${c.reason}`);
         relayRef.current?.stop();
         setJoined(null);
         break;
       case 'end':
+        senderRef.current?.stopAll();
         n?.close();
         setCameraOpen(false);
         setPhase('ended');
@@ -143,6 +154,7 @@ export function CameraDevice({ onBack }: { onBack: () => void }) {
         case 'host':
           hostOnRef.current = e.on;
           setHostOn(e.on);
+          if (!e.on) senderRef.current?.stopAll();
           if (e.on) { sendSetup(); flush(); }
           break;
         case 'msg': if (e.from === 'host') cmdRef.current(e.data as CameraCommand); break;
@@ -155,6 +167,7 @@ export function CameraDevice({ onBack }: { onBack: () => void }) {
           }
           break;
         case 'closed':
+          senderRef.current?.stopAll();
           if (e.reason === 'ended') {
             // 감독관이 시험을 끝냄: 카메라를 끄고 종료 화면
             nodeRef.current?.close();
@@ -208,6 +221,7 @@ export function CameraDevice({ onBack }: { onBack: () => void }) {
   }, [cameraOpen]);
 
   useEffect(() => () => {
+    senderRef.current?.stopAll();
     relayRef.current?.stop();
     nodeRef.current?.dispose();
   }, []);
@@ -233,7 +247,7 @@ export function CameraDevice({ onBack }: { onBack: () => void }) {
         <h1 style={{ margin: 0 }}>카메라 기기</h1>
         {!joined && <button onClick={onBack}>감독관 화면으로</button>}
       </div>
-      <p className="muted">이 기기를 교실 카메라로 씁니다. 영상은 이 화면에만 보이고 저장하거나 보내지 않습니다. 감독관 화면에는 의심 신호와 좌석 상태만 갑니다.</p>
+      <p className="muted">이 기기를 교실 카메라로 씁니다. 영상은 저장하지 않습니다. 감독관 화면에는 의심 신호와 좌석 상태만 가고, 감독관이 [실시간 영상]을 누른 동안에만 영상이 감독관 화면에 직접 보입니다.</p>
 
       {phase === 'ended' ? null : !joined ? (
         <div className="panel stack">
@@ -266,6 +280,11 @@ export function CameraDevice({ onBack }: { onBack: () => void }) {
         </div>
       )}
       {joined && error && <p className="bad">{error}</p>}
+      {watching > 0 && (
+        <div className="linkbar" style={{ background: '#fff7ed', color: '#9a3412', borderColor: '#fdba74' }}>
+          ● 감독관이 이 카메라의 실시간 영상을 보는 중입니다 (두 기기 직접 연결, 저장 안 함)
+        </div>
+      )}
 
       {joined && phase !== 'ended' && (
         <div className="panel stack" style={{ marginTop: 12 }}>
