@@ -128,7 +128,7 @@ export function registerSeats(
  * 번호는 위 줄부터, 같은 줄은 왼쪽부터 (화면 기준) seat-1, seat-2 ….
  */
 export function autoSeats(poses: Pose[], zones: Rect[], aspect: number, c: Config = config): SeatArea[] {
-  const { widthSw, aboveSw, belowSw } = c.autoSeat;
+  const { widthSw, aboveSw, belowSw, rowSw } = c.autoSeat;
   const people = poses
     .map((p) => ({ m: shoulderMid(p, c), sc: shoulderCenter(p, aspect, c) }))
     .filter((q): q is { m: Vec2; sc: { center: Vec2; width: number } } => q.m !== null && q.sc !== null && q.sc.width > 0)
@@ -136,6 +136,7 @@ export function autoSeats(poses: Pose[], zones: Rect[], aspect: number, c: Confi
   // 가로 반폭(x는 영상 가로 비율), 위·아래 길이(y)
   const boxes = people.map((q) => ({
     m: q.m,
+    sw: q.sc.width,
     left: (widthSw / 2) * q.sc.width / aspect,
     right: (widthSw / 2) * q.sc.width / aspect,
     up: aboveSw * q.sc.width,
@@ -146,7 +147,7 @@ export function autoSeats(poses: Pose[], zones: Rect[], aspect: number, c: Confi
       if (a === b) continue;
       const dx = b.m.x - a.m.x;
       const dy = b.m.y - a.m.y;
-      const sameRow = Math.abs(dy) < Math.min(a.up + a.down, b.up + b.down) / 2;
+      const sameRow = Math.abs(dy) < rowSw * Math.max(a.sw, b.sw);
       if (sameRow) {
         if (dx > 0) a.right = Math.min(a.right, dx / 2);
         else if (dx < 0) a.left = Math.min(a.left, -dx / 2);
@@ -160,7 +161,7 @@ export function autoSeats(poses: Pose[], zones: Rect[], aspect: number, c: Confi
   const ordered: typeof boxes = [];
   while (rows.length) {
     const first = rows[0]!;
-    const row = rows.filter((b) => Math.abs(b.m.y - first.m.y) < (first.up + first.down) / 2);
+    const row = rows.filter((b) => Math.abs(b.m.y - first.m.y) < rowSw * Math.max(first.sw, b.sw));
     row.sort((a, b) => a.m.x - b.m.x);
     ordered.push(...row);
     for (const b of row) rows.splice(rows.indexOf(b), 1);
