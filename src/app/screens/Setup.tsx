@@ -4,6 +4,7 @@ import type { Rect, SeatArea } from '../../engine/seats';
 import { RESOLUTIONS, type CameraChoice } from '../../shared/camera';
 import type { CameraNode, SeatStatus } from '../CameraNode';
 import { CameraView } from '../components/CameraView';
+import { InstallCard } from '../components/InstallCard';
 import { formatClock, type ExamInfo, type User } from '../model';
 import { relayUrl, setRelayUrl, type RelayState, type RoomInfo } from '../../shared/relay';
 
@@ -48,6 +49,7 @@ export function Login({ onLogin, onCameraMode }: { onLogin: (u: User) => void; o
         <p className="muted" style={{ margin: 0 }}>교실에 세워 둘 휴대폰·태블릿·노트북이면 로그인 없이 감독관 화면의 연결 코드만 입력합니다.</p>
         <button onClick={onCameraMode}>이 기기를 카메라로 쓰기</button>
       </div>
+      <InstallCard />
     </div>
   );
 }

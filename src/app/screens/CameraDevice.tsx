@@ -4,6 +4,7 @@ import { RESOLUTIONS, type CameraChoice } from '../../shared/camera';
 import { RELAY_ERROR_TEXT, RelayClient, relayUrl, setRelayUrl, wakeRelay, type RelayState } from '../../shared/relay';
 import { CameraNode, type NodeEvent } from '../CameraNode';
 import { CameraView } from '../components/CameraView';
+import { InstallCard } from '../components/InstallCard';
 import { mustDeliver, type CameraCommand, type CameraReport, type CameraReportBody } from '../protocol';
 import { seatLabel } from './Setup';
 
@@ -339,6 +340,8 @@ export function CameraDevice({ onBack }: { onBack: () => void }) {
           </div>
         </div>
       )}
+
+      {!joined && phase !== 'ended' && <InstallCard />}
 
       {phase === 'ended' && (
         <div className="panel" style={{ marginTop: 12 }}>
