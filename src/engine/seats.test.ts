@@ -93,3 +93,17 @@ describe('mergeConfig', () => {
     expect(mergeConfig(config, 3).cfg).toBe(config);
   });
 });
+
+describe('측면 카메라: 먼 쪽 어깨가 가려짐', () => {
+  it('어깨 보임이 seatVisibilityMin 이상이면 좌석은 찾는다 (동작 분석 기준 visibilityMin보다 낮음)', async () => {
+    const { pose, REST } = await import('./testFrames');
+    const p = pose(REST, 0, 0);
+    const vis = (v: number): Pose => ({ ...p, landmarks: { ...p.landmarks, [rs]: { ...p.landmarks[rs]!, visibility: v } } });
+    const rs = config.roles.rightShoulder;
+    const half = vis(0.3);
+    const gone = vis(0.05);
+    const seats: SeatArea[] = [{ id: 'A', rect: { x: 0, y: 0, w: 1, h: 1 } }];
+    expect(seatOf(half, seats, [], config)).toBe('A');
+    expect(seatOf(gone, seats, [], config)).toBeNull();
+  });
+});

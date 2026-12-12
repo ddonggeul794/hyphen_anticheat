@@ -179,6 +179,25 @@ function Supervisor({ onCameraMode }: { onCameraMode: () => void }) {
     addLog({ kind: 'camera', code: 'camera_off', text: `카메라 뺌: 다른 기기 (${name})` });
   };
 
+  /** 인식 확인 화면에서 감독관이 그린 좌석·통로 → 그 카메라 기기로 보낸다 */
+  const setCameraSetup = (cameraId: string, seats: SeatArea[], zones: Rect[]) => {
+    if (approvedRef.current) return;
+    updateRemote(cameraId, (r) => ({ ...r, seats, zones }));
+    link().get(cameraId)?.setSetup(seats, zones);
+  };
+
+  /** 좌석을 그리려고 연 실시간 영상: 시험 중 열람과 같이 기록을 남긴다 */
+  const openSetupLive = (cameraId: string, onState: (s: LiveState) => void): (() => void) => {
+    const cam = remotesRef.current.find((r) => r.cameraId === cameraId);
+    const name = cam ? `카메라 ${cam.camNo} · ${cam.name}` : cameraId;
+    addLog({ kind: 'live_view', code: 'live_view', text: `실시간 영상 열람 시작 (${name}, 좌석 지정용) · 저장 안 함` });
+    const close = openLive(cameraId, onState);
+    return () => {
+      close();
+      addLog({ kind: 'live_view', code: 'live_view', text: `실시간 영상 닫음 (${name})` });
+    };
+  };
+
   /** 다른 기기 카메라의 실시간 영상 열기 (닫는 함수를 돌려준다) */
   const openLive = (cameraId: string, onState: (s: LiveState) => void): (() => void) => {
     const rl = link().get(cameraId);
@@ -244,7 +263,8 @@ function Supervisor({ onCameraMode }: { onCameraMode: () => void }) {
           const pre = known.prefix;
           updateRemote(e.from, (x) => ({
             ...x, name: r.name, cameraOpen: r.cameraOpen, size: r.size, model: r.model,
-            ...(approvedRef.current ? {} : { seats: r.seats.map((s) => ({ ...s, id: pre + s.id })), zones: r.zones }),
+            // 감독관 화면에서 고친 것을 카메라 기기가 아직 반영하지 않은 보고면 좌석은 덮지 않는다
+            ...(approvedRef.current || r.rev < known.setupRev ? {} : { seats: r.seats.map((s) => ({ ...s, id: pre + s.id })), zones: r.zones }),
           }));
         } else if (r.type === 'rtc') {
           void liveRef.current.get(r.sid)?.onOffer(r.sdp);
@@ -476,7 +496,7 @@ function Supervisor({ onCameraMode }: { onCameraMode: () => void }) {
     );
   }
   if (screen === 'approve') {
-    return <Approve node={link().node} cameras={remotes} info={info} seats={seats} setSeats={setSeats} zones={zones} setZones={setZones} status={status} onApprove={approve} />;
+    return <Approve node={link().node} cameras={remotes} onCameraSetup={setCameraSetup} openLive={openSetupLive} info={info} seats={seats} setSeats={setSeats} zones={zones} setZones={setZones} status={status} onApprove={approve} />;
   }
   // 다른 기기 카메라와 연결이 끊겼으면 기준 수집·시험 중 화면 위에 알린다
   const offCams = remotes.filter((r) => !r.on);

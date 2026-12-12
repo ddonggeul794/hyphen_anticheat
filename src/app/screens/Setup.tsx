@@ -2,7 +2,9 @@ import { useEffect, useState } from 'react';
 import { config, landmarkIndices } from '../../engine/config';
 import type { Rect, SeatArea } from '../../engine/seats';
 import { RESOLUTIONS, type CameraChoice } from '../../shared/camera';
-import { seatLabel } from '../cameras';
+import { camNoOfSeat, seatLabel, seatPrefix } from '../cameras';
+import { RemoteLiveView } from '../components/RemoteLiveView';
+import type { LiveState } from '../live';
 import type { CameraNode, SeatStatus } from '../CameraNode';
 import { CameraView } from '../components/CameraView';
 import { InstallCard } from '../components/InstallCard';
@@ -238,8 +240,10 @@ export function CameraConnect({
 type Tool = 'none' | 'seat' | 'zone' | 'move';
 
 export function Approve({
-  node, cameras, info, seats, setSeats, zones, setZones, status, onApprove,
+  node, cameras, onCameraSetup, openLive, info, seats, setSeats, zones, setZones, status, onApprove,
 }: {
+  onCameraSetup: (cameraId: string, seats: SeatArea[], zones: Rect[]) => void;
+  openLive: (cameraId: string, onState: (s: LiveState) => void) => () => void;
   /** 같은 기기 카메라면 영상 위에서 그린다. 다른 기기 카메라면(null) 그 기기에서 그린 좌석 배치만 보인다 */
   node: CameraNode | null;
   /** 다른 기기 카메라들 (카메라마다 좌석 배치를 따로 보여준다) */
@@ -256,62 +260,79 @@ export function Approve({
   const [approveErr, setApproveErr] = useState<string | null>(null);
   const [tool, setTool] = useState<Tool>('seat');
   const [moveSeat, setMoveSeat] = useState<string | null>(null);
-  const [partialOk, setPartialOk] = useState(false);
   const [mirror, setMirror] = useState(false);
+  const [camSel, setCamSel] = useState<string | null>(cameras[0]?.cameraId ?? null);
+  const cam = cameras.find((c) => c.cameraId === camSel) ?? cameras[0] ?? null;
   const nJoints = landmarkIndices().length;
   const st = (id: string) => status?.seats.find((s) => s.seatId === id);
   const partial = seats.filter((s) => (st(s.id)?.joints ?? 0) > 0 && (st(s.id)?.joints ?? 0) < nJoints).map((s) => s.id);
   const empty = seats.filter((s) => !st(s.id) || st(s.id)!.status !== 'tracked').map((s) => s.id);
-  const canApprove = seats.length > 0 && seats.length > empty.length && (partial.length === 0 || partialOk);
+  // 일부 관절이 안 보이는 좌석(측면 카메라 등)도 그대로 승인한다: 보이는 부위만 분석하고, 시험 중 다시 보이면 그 부위도 분석에 들어간다
+  const canApprove = seats.length > 0 && seats.length > empty.length;
 
+  // 좌석·통로 고치기: 이 기기 카메라면 바로, 다른 기기 카메라면 고른 카메라의 것을 고쳐 그 기기로 보낸다
+  const curSeats = node ? seats : cam?.seats ?? [];
+  const curZones = node ? zones : cam?.zones ?? [];
+  const edit = (ns: SeatArea[], nz: Rect[]) => {
+    if (node) { setSeats(ns); setZones(nz); } else if (cam) onCameraSetup(cam.cameraId, ns, nz);
+  };
+  const removeSeat = (id: string) => {
+    if (node) return setSeats(seats.filter((q) => q.id !== id));
+    const c = cameras.find((x) => x.camNo === camNoOfSeat(id));
+    if (c) onCameraSetup(c.cameraId, c.seats.filter((q) => q.id !== id), c.zones);
+  };
   const onRect = (r: Rect) => {
     if (tool === 'seat') {
-      let n = seats.length + 1;
-      while (seats.some((s) => s.id === `seat-${n}`)) n++;
-      setSeats([...seats, { id: `seat-${n}`, rect: r }]);
-    } else if (tool === 'zone') setZones([...zones, r]);
+      const pre = node || !cam ? '' : seatPrefix(cam.camNo);
+      let n = curSeats.length + 1;
+      while (curSeats.some((s) => s.id === `${pre}seat-${n}`)) n++;
+      edit([...curSeats, { id: `${pre}seat-${n}`, rect: r }], curZones);
+    } else if (tool === 'zone') edit(curSeats, [...curZones, r]);
     else if (tool === 'move' && moveSeat) {
-      setSeats(seats.map((s) => (s.id === moveSeat ? { ...s, rect: r } : s)));
+      edit(curSeats.map((s) => (s.id === moveSeat ? { ...s, rect: r } : s)), curZones);
       setMoveSeat(null);
       setTool('none');
     }
   };
+  const drawProp = tool === 'seat' || tool === 'zone' || (tool === 'move' && moveSeat) ? { kind: tool === 'zone' ? 'zone' as const : 'seat' as const, onRect } : null;
+  const tools = (
+    <div className="row" style={{ marginTop: 8 }}>
+      <button className={tool === 'seat' ? 'on' : ''} onClick={() => setTool('seat')}>영역 그리기</button>
+      <button className={tool === 'zone' ? 'on' : ''} onClick={() => setTool('zone')}>통로 지정</button>
+      <button className={tool === 'move' ? 'on' : ''} onClick={() => setTool('move')}>자리 이동 조정</button>
+      <button className={tool === 'none' ? 'on' : ''} onClick={() => setTool('none')}>그리기 끄기</button>
+      <button onClick={() => edit(curSeats, curZones.slice(0, -1))} disabled={!curZones.length}>마지막 통로 지우기</button>
+      {node && <label className="muted"><input type="checkbox" checked={mirror} onChange={(e) => setMirror(e.target.checked)} /> 좌우 반전 표시</label>}
+    </div>
+  );
 
   return (
     <div className="page">
       <Steps cur={3} />
       <h1>인식 확인과 승인</h1>
       <div className="approve">
-        {node ? <div>
-          <CameraView
-            node={node} seats={seats} zones={zones} mirror={mirror}
-            draw={tool === 'seat' || tool === 'zone' || (tool === 'move' && moveSeat) ? { kind: tool === 'zone' ? 'zone' : 'seat', onRect } : null}
-          />
-          <div className="row" style={{ marginTop: 8 }}>
-            <button className={tool === 'seat' ? 'on' : ''} onClick={() => setTool('seat')}>영역 그리기</button>
-            <button className={tool === 'zone' ? 'on' : ''} onClick={() => setTool('zone')}>통로 지정</button>
-            <button className={tool === 'move' ? 'on' : ''} onClick={() => setTool('move')}>자리 이동 조정</button>
-            <button className={tool === 'none' ? 'on' : ''} onClick={() => setTool('none')}>그리기 끄기</button>
-            <button onClick={() => setZones(zones.slice(0, -1))} disabled={!zones.length}>마지막 통로 지우기</button>
-            <label className="muted"><input type="checkbox" checked={mirror} onChange={(e) => setMirror(e.target.checked)} /> 좌우 반전 표시</label>
-          </div>
+        <div>
+          {node ? (
+            <CameraView node={node} seats={seats} zones={zones} mirror={mirror} draw={drawProp} />
+          ) : cam ? (<>
+            <div className="row" style={{ marginBottom: 6 }}>
+              {cameras.map((c) => (
+                <button key={c.cameraId} className={c.cameraId === cam.cameraId ? 'on' : ''} onClick={() => { setCamSel(c.cameraId); setMoveSeat(null); }}>
+                  카메라 {c.camNo} · {c.name} ({c.seats.length}석)
+                </button>
+              ))}
+            </div>
+            <RemoteLiveView key={cam.cameraId} cam={cam} open={openLive} registered={[]} flagged={moveSeat ? [moveSeat] : []} hidden={[]} draw={drawProp} title={false} />
+          </>) : <p className="muted">연결된 카메라가 없습니다.</p>}
+          {tools}
           <p className="muted">
             {tool === 'seat' && '영상 위를 끌어 좌석 영역을 그립니다. 학생의 양 어깨 중점이 영역 안에 있으면 그 좌석입니다.'}
             {tool === 'zone' && '통로를 끌어 지정합니다. 통로 안의 사람은 분석하지 않습니다.'}
             {tool === 'move' && (moveSeat ? `${seatLabel(moveSeat)} 영역을 다시 그리세요.` : '배치표와 다른 자리에 앉은 경우: 오른쪽 목록에서 좌석을 고르고 실제 자리에 영역을 다시 그립니다.')}
             {tool === 'none' && '그리기 꺼짐.'}
+            {!node && ' 다른 기기 카메라 영상은 이 화면에 있는 동안만 직접 연결해 보여주고 저장하지 않습니다 (열람 기록이 남음). 그린 영역은 그 카메라 기기로 보내집니다.'}
           </p>
-        </div> : (
-          <div className="stack">
-            {cameras.map((c) => (
-              <div key={c.cameraId}>
-                <strong>카메라 {c.camNo} · {c.name}</strong>
-                <SeatLayout seats={c.seats} zones={c.zones} status={status?.seats ?? []} />
-              </div>
-            ))}
-            <p className="muted" style={{ margin: 0 }}>좌석 영역은 카메라 기기 화면에서 그리고 고칩니다. 이 화면에는 영상이 오지 않습니다 (좌석 배치와 인식 결과 숫자만).</p>
-          </div>
-        )}
+        </div>
         <div className="panel stack" style={{ alignContent: 'start' }}>
           <div>
             <strong style={{ fontSize: 20 }}>인식 {status?.inSeats ?? 0}명</strong> / 응시 {info.examinees}명
@@ -321,7 +342,7 @@ export function Approve({
           <table className="seatlist">
             <thead><tr><th>좌석</th><th>관절</th><th>상태</th><th /></tr></thead>
             <tbody>
-              {seats.length === 0 && <tr><td colSpan={4} className="muted">{node ? '왼쪽 영상에서 좌석 영역을 그리세요.' : '카메라 기기 화면에서 좌석 영역을 그리세요.'}</td></tr>}
+              {seats.length === 0 && <tr><td colSpan={4} className="muted">왼쪽 영상에서 좌석 영역을 그리세요.</td></tr>}
               {seats.map((s) => {
                 const x = st(s.id);
                 const j = x?.status === 'tracked' ? x.joints : 0;
@@ -329,10 +350,10 @@ export function Approve({
                   <tr key={s.id}>
                     <td>{seatLabel(s.id)}</td>
                     <td className={j === 0 ? 'bad' : j < nJoints ? 'warn' : undefined}>{j}/{nJoints}</td>
-                    <td>{j === 0 ? '사람 없음' : j < nJoints ? '일부 관절 안 보임' : '정상'}</td>
+                    <td>{j === 0 ? '사람 없음' : j < nJoints ? '부분 감시 (보이는 부위만)' : '정상'}</td>
                     <td style={{ whiteSpace: 'nowrap' }}>
-                      {node && tool === 'move' && <button onClick={() => setMoveSeat(s.id)}>다시 그리기</button>}
-                      {node && <button onClick={() => setSeats(seats.filter((q) => q.id !== s.id))}>삭제</button>}
+                      {tool === 'move' && (node || camNoOfSeat(s.id) === cam?.camNo) && <button onClick={() => setMoveSeat(s.id)}>다시 그리기</button>}
+                      <button onClick={() => removeSeat(s.id)}>삭제</button>
                     </td>
                   </tr>
                 );
@@ -340,14 +361,12 @@ export function Approve({
             </tbody>
           </table>
           {partial.length > 0 && (
-            <label className="warn">
-              <input type="checkbox" checked={partialOk} onChange={(e) => setPartialOk(e.target.checked)} /> 부분 감시로 승인 ({partial.map(seatLabel).join(', ')}: 일부 관절이 안 보이는 채로 감시)
-            </label>
+            <div className="muted">일부 관절이 안 보이는 좌석({partial.map(seatLabel).join(', ')})은 <strong>부분 감시</strong>로 승인됩니다. 보이는 부위만 분석하고, 시험 중 자세가 바뀌어 다시 보이면 그 부위도 분석합니다.</div>
           )}
           {empty.length > 0 && seats.length > 0 && <div className="muted">사람이 없는 좌석({empty.map(seatLabel).join(', ')})은 감시하지 않습니다.</div>}
           <button className="primary" disabled={!canApprove || busy} onClick={async () => {
             setBusy(true);
-            setApproveErr(await onApprove(partialOk ? partial : []));
+            setApproveErr(await onApprove(partial));
             setBusy(false);
           }}>{busy ? '승인 중…' : config.baselineEnabled ? '승인하고 기준 수집 시작' : '승인하고 시험 시작 (시험지 배부 완료)'}</button>
           {!config.baselineEnabled && <p className="muted" style={{ margin: 0 }}>누른 시각이 시험 시작 시각이 됩니다. 그 뒤로 한 학생에게 같은 동작이 {config.minRepeats}번 이상 되풀이되면 신호를 띄웁니다.</p>}
@@ -355,29 +374,6 @@ export function Approve({
           <p className="muted">승인 시점에 앉아 있는 사람만 학생으로 셉니다. 이후 들어온 사람, 일어서서 이동하는 사람은 분석하지 않습니다. 얼굴 인식은 쓰지 않습니다.</p>
         </div>
       </div>
-    </div>
-  );
-}
-
-/** 다른 기기 카메라: 그 기기에서 그린 좌석 영역을 영상 없이 배치로만 보여준다 */
-function SeatLayout({ seats, zones, status }: { seats: SeatArea[]; zones: Rect[]; status: SeatStatus[] }) {
-  const n = landmarkIndices().length;
-  return (
-    <div>
-      <svg viewBox="0 0 100 75" style={{ width: '100%', background: '#1f2937', borderRadius: 8 }} role="img" aria-label="좌석 배치">
-        {zones.map((z, i) => <rect key={i} x={z.x * 100} y={z.y * 75} width={z.w * 100} height={z.h * 75} fill="rgba(148,163,184,0.25)" stroke="#94a3b8" strokeDasharray="1.5 1" strokeWidth={0.3} />)}
-        {seats.map((s) => {
-          const st = status.find((x) => x.seatId === s.id);
-          const j = st?.status === 'tracked' ? st.joints : 0;
-          const color = j === 0 ? '#f87171' : j < n ? '#facc15' : '#4ade80';
-          return (
-            <g key={s.id}>
-              <rect x={s.rect.x * 100} y={s.rect.y * 75} width={s.rect.w * 100} height={s.rect.h * 75} fill="none" stroke={color} strokeWidth={0.5} />
-              <text x={s.rect.x * 100 + 1} y={s.rect.y * 75 + 4} fontSize={3.5} fill={color}>{seatLabel(s.id)} · {j}/{n}</text>
-            </g>
-          );
-        })}
-      </svg>
     </div>
   );
 }

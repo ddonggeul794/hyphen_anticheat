@@ -1,15 +1,21 @@
-import { useEffect, useRef, useState } from 'react';
-import type { SeatFrame } from '../../engine/seats';
+import { useEffect, useRef, useState, type PointerEvent } from 'react';
+import { rectFromPoints, type Rect, type SeatArea, type SeatFrame } from '../../engine/seats';
+import type { Vec2 } from '../../engine/types';
 import { drawSeats } from '../../shared/drawPoses';
 import { seatLabel } from '../cameras';
 import type { LiveState } from '../live';
 import type { RemoteCamera } from '../screens/Setup';
 
 // 다른 기기 카메라 한 대의 실시간 영상 칸. 이 칸이 화면에 있는 동안만 두 기기를 직접 연결하고, 닫히면 끊는다.
-// 영상은 <video>로 보여주기만 하고 저장하지 않는다. 좌석 영역은 그 카메라 기기에서 그린 사각형을 겹쳐 그린다.
+// 영상은 <video>로 보여주기만 하고 저장하지 않는다. 좌석 영역을 겹쳐 그리고, draw가 있으면 끌어서 좌석·통로를 그린다 (인식 확인 화면).
 
-export function RemoteLiveView({ cam, open, registered, flagged, hidden }: {
+export function RemoteLiveView({ cam, open, registered, flagged, hidden, seats, zones, draw, title = true }: {
   cam: RemoteCamera;
+  /** 겹쳐 그릴 좌석·통로 (없으면 카메라 기기에서 받은 것) */
+  seats?: SeatArea[];
+  zones?: Rect[];
+  draw?: { kind: 'seat' | 'zone'; onRect: (r: Rect) => void } | null;
+  title?: boolean;
   open: (cameraId: string, onState: (s: LiveState) => void) => () => void;
   registered: string[];
   /** 주황 테두리로 보일 좌석 */
@@ -21,8 +27,9 @@ export function RemoteLiveView({ cam, open, registered, flagged, hidden }: {
   const [attempt, setAttempt] = useState(0);
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const props = useRef({ registered, flagged, hidden, cam });
-  props.current = { registered, flagged, hidden, cam };
+  const draftRef = useRef<{ start: Vec2; rect: Rect } | null>(null);
+  const props = useRef({ registered, flagged, hidden, cam, seats: seats ?? cam.seats, zones: zones ?? cam.zones, draw });
+  props.current = { registered, flagged, hidden, cam, seats: seats ?? cam.seats, zones: zones ?? cam.zones, draw };
 
   useEffect(() => {
     if (!cam.on) {
@@ -54,25 +61,51 @@ export function RemoteLiveView({ cam, open, registered, flagged, hidden }: {
       const ctx = c.getContext('2d')!;
       ctx.clearRect(0, 0, w, h);
       const frames: SeatFrame[] = p.hidden.map((seatId) => ({ seatId, poseIndex: -1, status: 'missing' }));
+      const d = draftRef.current;
       drawSeats(ctx, {
-        seats: p.cam.seats, zones: p.cam.zones, frames,
-        registered: new Set(p.registered), flagged: new Set(p.flagged), draft: null, mirror: false, label: seatLabel,
+        seats: p.seats, zones: p.zones, frames,
+        registered: new Set(p.registered.length ? p.registered : p.seats.map((s) => s.id)), flagged: new Set(p.flagged),
+        draft: d && p.draw ? { rect: d.rect, kind: p.draw.kind } : null, mirror: false, label: seatLabel,
       });
     };
     draw();
-    const id = setInterval(draw, 500);
+    const id = setInterval(draw, 100);
     return () => clearInterval(id);
   }, []);
 
   const w = cam.size.w || 640;
   const h = cam.size.h || 480;
+  const toVideo = (e: PointerEvent<HTMLDivElement>): Vec2 => {
+    const r = e.currentTarget.getBoundingClientRect();
+    return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
+  };
   return (
     <div className="livetile">
-      <div className="row" style={{ marginBottom: 4 }}>
-        <strong>카메라 {cam.camNo} · {cam.name}</strong>
-        <span className="muted">{st.phase === 'live' ? '직접 연결 · 저장 안 함' : st.phase === 'connecting' ? '연결 중…' : ''}</span>
-      </div>
-      <div className="camview" style={{ aspectRatio: `${w} / ${h}`, background: '#111' }}>
+      {title && (
+        <div className="row" style={{ marginBottom: 4 }}>
+          <strong>카메라 {cam.camNo} · {cam.name}</strong>
+          <span className="muted">{st.phase === 'live' ? '직접 연결 · 저장 안 함' : st.phase === 'connecting' ? '연결 중…' : ''}</span>
+        </div>
+      )}
+      <div
+        className="camview"
+        style={{ aspectRatio: `${w} / ${h}`, background: '#111', cursor: draw ? 'crosshair' : undefined, touchAction: draw ? 'none' : undefined }}
+        onPointerDown={(e) => {
+          if (!draw) return;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          const p = toVideo(e);
+          draftRef.current = { start: p, rect: rectFromPoints(p, p) };
+        }}
+        onPointerMove={(e) => {
+          const d = draftRef.current;
+          if (d) d.rect = rectFromPoints(d.start, toVideo(e));
+        }}
+        onPointerUp={() => {
+          const d = draftRef.current;
+          draftRef.current = null;
+          if (d && draw && d.rect.w > 0.02 && d.rect.h > 0.02) draw.onRect(d.rect);
+        }}
+      >
         <video ref={videoRef} muted playsInline />
         <canvas ref={canvasRef} />
         {st.phase !== 'live' && (

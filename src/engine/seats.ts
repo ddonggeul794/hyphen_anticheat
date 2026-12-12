@@ -6,7 +6,6 @@
 // - 추적 번호는 사람이 아니라 좌석에 묶는다. 얼굴 인식은 쓰지 않는다. 자리를 비웠다 오면 같은 좌석 기록에 이어진다.
 
 import { config, type Config } from './config';
-import { isVisible } from './pose';
 import type { Pose, Vec2 } from './types';
 
 /** 영상 좌표(0~1) 사각형 */
@@ -35,10 +34,13 @@ export function inRect(p: Vec2, r: Rect): boolean {
 }
 
 /** 양 어깨 중점 (영상 좌표 0~1, 영역 비교용). 어깨가 안 보이면 null. */
+/** 좌석 맞추기용 어깨 보임 (config.seatVisibilityMin, 측면 카메라에서 먼 쪽 어깨가 가려져도 좌석은 찾는다) */
+const seatVisible = (p: Pose['landmarks'][number] | undefined, c: Config): p is Pose['landmarks'][number] => p !== undefined && p.visibility >= c.seatVisibilityMin;
+
 export function shoulderMid(pose: Pose, c: Config = config): Vec2 | null {
   const ls = pose.landmarks[c.roles.leftShoulder];
   const rs = pose.landmarks[c.roles.rightShoulder];
-  if (!isVisible(ls, c) || !isVisible(rs, c)) return null;
+  if (!seatVisible(ls, c) || !seatVisible(rs, c)) return null;
   return { x: (ls.x + rs.x) / 2, y: (ls.y + rs.y) / 2 };
 }
 
@@ -46,7 +48,7 @@ export function shoulderMid(pose: Pose, c: Config = config): Vec2 | null {
 export function shoulderCenter(pose: Pose, aspect: number, c: Config = config): { center: Vec2; width: number } | null {
   const ls = pose.landmarks[c.roles.leftShoulder];
   const rs = pose.landmarks[c.roles.rightShoulder];
-  if (!isVisible(ls, c) || !isVisible(rs, c)) return null;
+  if (!seatVisible(ls, c) || !seatVisible(rs, c)) return null;
   return {
     center: { x: ((ls.x + rs.x) / 2) * aspect, y: (ls.y + rs.y) / 2 },
     width: Math.hypot((ls.x - rs.x) * aspect, ls.y - rs.y),

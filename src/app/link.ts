@@ -126,8 +126,11 @@ export class RemoteLink implements CameraLink {
     });
   }
 
-  setSetup() {
-    // 좌석 영역은 카메라 기기 화면에서 그린다 (영상이 기기 밖으로 나가지 않으므로)
+  /** 감독관 화면에서 고친 차례 번호 (카메라 기기가 이 번호까지 반영했다고 알려 오면 그 보고를 믿는다) */
+  setupRev = 0;
+  /** 감독관 화면에서 그린 좌석·통로를 카메라 기기로 보낸다 (승인 전) */
+  setSetup(seats: SeatArea[], zones: Rect[]) {
+    this.send({ cmd: 'setup', rev: ++this.setupRev, seats: seats.map((s) => ({ ...s, id: this.l(s.id) })), zones });
   }
   async register() {
     const r = await this.ask((reqId) => ({ cmd: 'register', reqId }));

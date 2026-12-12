@@ -42,7 +42,7 @@ export function CameraDevice({ onBack }: { onBack: () => void }) {
 
   const [seats, setSeats] = useState<SeatArea[]>([]);
   const [zones, setZones] = useState<Rect[]>([]);
-  const [tool, setTool] = useState<Tool>('seat');
+  const [tool, setTool] = useState<Tool>('none');
   const [moveSeat, setMoveSeat] = useState<string | null>(null);
   const [registered, setRegistered] = useState<string[] | null>(null);
   const [phase, setPhase] = useState<Phase>('setup');
@@ -53,6 +53,8 @@ export function CameraDevice({ onBack }: { onBack: () => void }) {
   const relayRef = useRef<RelayClient | null>(null);
   const nodeRef = useRef<CameraNode | null>(null);
   const queueRef = useRef<CameraReport[]>([]);
+  /** 감독관 화면에서 받은 좌석 고침 번호 */
+  const revRef = useRef(0);
   const hostOnRef = useRef(false);
   const live = useRef({ seats, zones, name, cameraOpen, modelInfo, registered });
   live.current = { seats, zones, name, cameraOpen, modelInfo, registered };
@@ -78,7 +80,7 @@ export function CameraDevice({ onBack }: { onBack: () => void }) {
   const sendSetup = () => {
     const n = nodeRef.current;
     const l = live.current;
-    report({ type: 'setup', seats: l.seats, zones: l.zones, size: n?.size ?? { w: 0, h: 0 }, model: l.modelInfo, name: l.name, cameraOpen: l.cameraOpen });
+    report({ type: 'setup', rev: revRef.current, seats: l.seats, zones: l.zones, size: n?.size ?? { w: 0, h: 0 }, model: l.modelInfo, name: l.name, cameraOpen: l.cameraOpen });
   };
 
   const senderRef = useRef<LiveSender | null>(null);
@@ -94,6 +96,14 @@ export function CameraDevice({ onBack }: { onBack: () => void }) {
     const n = nodeRef.current;
     const t = performance.now();
     switch (c.cmd) {
+      case 'setup':
+        // 감독관 화면에서 좌석을 그림 (승인 뒤에는 잠김)
+        if (live.current.registered) break;
+        revRef.current = Math.max(revRef.current, c.rev);
+        setSeats(c.seats);
+        setZones(c.zones);
+        setTool('none');
+        break;
       case 'register': {
         if (!n || !live.current.cameraOpen) return report({ type: 'reply', reqId: c.reqId, ok: false });
         n.setSetup({ seats: live.current.seats, zones: live.current.zones, anchors: {} });
@@ -337,7 +347,7 @@ export function CameraDevice({ onBack }: { onBack: () => void }) {
             <strong>3. 좌석 영역</strong>
             {locked
               ? <p className="muted" style={{ margin: 0 }}>감독관이 승인해 좌석 영역이 잠겼습니다. 카메라를 움직이지 마세요.</p>
-              : <p className="muted" style={{ margin: 0 }}>영상 위를 끌어 좌석 영역을 그립니다. 감독관 화면에 좌석 배치와 인식 결과가 바로 보이고, 감독관이 승인합니다.</p>}
+              : <p className="muted" style={{ margin: 0 }}>좌석 영역은 감독관 화면(인식 확인)에서 이 카메라 영상을 보며 그립니다. 여기서 직접 그려도 되고, 어느 쪽에서 그려도 양쪽에 같이 보입니다.</p>}
             <div className="muted">인식 {status?.inSeats ?? 0}명 · 화면 전체 {status?.people ?? 0}명</div>
             <table className="seatlist">
               <tbody>
