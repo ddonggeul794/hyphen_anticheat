@@ -43,6 +43,8 @@ const SECTIONS: Section[] = [
     sliders: [
       { label: '시작 속도 (어깨너비/초)', min: 0.1, max: 5, step: 0.05, get: (c) => c.segment.startSpeed, set: (c, v) => seg(c, { startSpeed: v }) },
       { label: '끝 속도 (어깨너비/초)', min: 0.05, max: 3, step: 0.05, get: (c) => c.segment.endSpeed, set: (c, v) => seg(c, { endSpeed: v }) },
+      { label: '머리: 시작 속도', min: 0.1, max: 5, step: 0.05, get: (c) => c.segmentHead.startSpeed, set: (c, v) => ({ ...c, segmentHead: { ...c.segmentHead, startSpeed: v } }) },
+      { label: '머리: 끝 속도', min: 0.05, max: 3, step: 0.05, get: (c) => c.segmentHead.endSpeed, set: (c, v) => ({ ...c, segmentHead: { ...c.segmentHead, endSpeed: v } }) },
       { label: '끝 유지 프레임', min: 1, max: 10, step: 1, get: (c) => c.segment.endHoldFrames, set: (c, v) => seg(c, { endHoldFrames: v }) },
       { label: '최소 길이 (초)', min: 0.1, max: 2, step: 0.05, get: (c) => c.segment.minSec, set: (c, v) => seg(c, { minSec: v }) },
       { label: '최대 길이 (초)', min: 1, max: 10, step: 0.5, get: (c) => c.segment.maxSec, set: (c, v) => seg(c, { maxSec: v }) },

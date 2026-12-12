@@ -36,7 +36,9 @@ export class Segmenter {
 
   /** 샘플 하나를 넣는다. 동작이 끝나 길이 조건을 통과하면 Segment를 돌려준다. */
   push(s: SegmentSample): Segment | null {
-    const { startSpeed, endSpeed, endHoldFrames, minSec, maxSec } = this.c.segment;
+    const { endHoldFrames, minSec, maxSec } = this.c.segment;
+    // 머리는 따로 정한 시작·끝 속도를 쓴다 (고개 동작이 팔보다 느림)
+    const { startSpeed, endSpeed } = this.group === 'head' ? this.c.segmentHead : this.c.segment;
     const missing = s.speed === null || s.features === null;
 
     if (this.state === 'cooldown') {
