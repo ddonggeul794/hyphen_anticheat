@@ -132,7 +132,7 @@ export function CameraDevice({ onBack }: { onBack: () => void }) {
       case 'setPatrol': n?.setPatrol(c.on); break;
       case 'setChecking': n?.setChecking(c.seatId, c.on); break;
       case 'live':
-        if (c.on) void sender().start(c.sid, n?.mediaStream ?? null);
+        if (c.on) void sender().start(c.sid, n?.mediaStream ?? null, n);
         else sender().stop(c.sid);
         break;
       case 'rtc': void sender().answer(c.sid, c.sdp); break;

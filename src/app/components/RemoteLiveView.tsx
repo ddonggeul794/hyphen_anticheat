@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react';
 import { rectFromPoints, type Rect, type SeatArea, type SeatFrame } from '../../engine/seats';
 import type { Vec2 } from '../../engine/types';
-import { drawSeats } from '../../shared/drawPoses';
+import { drawPoses, drawSeats } from '../../shared/drawPoses';
 import { seatLabel } from '../cameras';
 import type { LiveState } from '../live';
 import type { RemoteCamera } from '../screens/Setup';
@@ -9,7 +9,9 @@ import type { RemoteCamera } from '../screens/Setup';
 // 다른 기기 카메라 한 대의 실시간 영상 칸. 이 칸이 화면에 있는 동안만 두 기기를 직접 연결하고, 닫히면 끊는다.
 // 영상은 <video>로 보여주기만 하고 저장하지 않는다. 좌석 영역을 겹쳐 그리고, draw가 있으면 끌어서 좌석·통로를 그린다 (인식 확인 화면).
 
-export function RemoteLiveView({ cam, open, registered, flagged, hidden, seats, zones, draw, title = true }: {
+export function RemoteLiveView({ cam, open, registered, flagged, hidden, seats, zones, draw, title = true, showPoses = true }: {
+  /** 관절 점 표시 (좌표는 영상과 같은 직접 연결로 받음) */
+  showPoses?: boolean;
   cam: RemoteCamera;
   /** 겹쳐 그릴 좌석·통로 (없으면 카메라 기기에서 받은 것) */
   seats?: SeatArea[];
@@ -28,8 +30,8 @@ export function RemoteLiveView({ cam, open, registered, flagged, hidden, seats, 
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const draftRef = useRef<{ start: Vec2; rect: Rect } | null>(null);
-  const props = useRef({ registered, flagged, hidden, cam, seats: seats ?? cam.seats, zones: zones ?? cam.zones, draw });
-  props.current = { registered, flagged, hidden, cam, seats: seats ?? cam.seats, zones: zones ?? cam.zones, draw };
+  const props = useRef({ registered, flagged, hidden, cam, seats: seats ?? cam.seats, zones: zones ?? cam.zones, draw, showPoses, st });
+  props.current = { registered, flagged, hidden, cam, seats: seats ?? cam.seats, zones: zones ?? cam.zones, draw, showPoses, st };
 
   useEffect(() => {
     if (!cam.on) {
@@ -67,6 +69,8 @@ export function RemoteLiveView({ cam, open, registered, flagged, hidden, seats, 
         registered: new Set(p.registered.length ? p.registered : p.seats.map((s) => s.id)), flagged: new Set(p.flagged),
         draft: d && p.draw ? { rect: d.rect, kind: p.draw.kind } : null, mirror: false, label: seatLabel,
       });
+      const ps = p.showPoses && p.st.phase === 'live' ? p.st.getPoses?.() : null;
+      if (ps) drawPoses(ctx, ps.frame, ps.tracked);
     };
     draw();
     const id = setInterval(draw, 100);

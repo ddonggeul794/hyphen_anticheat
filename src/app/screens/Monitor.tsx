@@ -51,6 +51,7 @@ export function Monitor(p: {
   const [viewAt, setViewAt] = useState<number | null>(null); // 타임라인으로 고른 지난 시점 (null = 지금)
   const [selSeat, setSelSeat] = useState<string | null>(null);
   const [live, setLive] = useState<{ seatId: string | null } | null>(null);
+  const [showJoints, setShowJoints] = useState(true);
   const [excOpen, setExcOpen] = useState(false);
   const [confirmEnd, setConfirmEnd] = useState(false);
 
@@ -191,6 +192,7 @@ export function Monitor(p: {
               <strong>실시간 영상</strong>
               <span className="muted">{live.seatId ? `${seatLabel(live.seatId)} 위치 주황 테두리 · ` : ''}저장하지 않음, 열람 기록만 남김</span>
               <span className="spacer" style={{ flex: 1 }} />
+              <label className="muted"><input type="checkbox" checked={showJoints} onChange={(e) => setShowJoints(e.target.checked)} /> 관절 표시</label>
               <button onClick={() => { setLive(null); p.onLiveView(false, live.seatId); }}>닫기</button>
             </div>
             <div className="livegrid">
@@ -198,14 +200,14 @@ export function Monitor(p: {
                 <div className="livetile">
                   <div className="row" style={{ marginBottom: 4 }}><strong>이 기기 카메라</strong><span className="muted">{p.cameraText}</span></div>
                   <CameraView
-                    node={p.node} seats={p.seats} zones={p.zones} mirror={false} showPoses={false}
+                    node={p.node} seats={p.seats} zones={p.zones} mirror={false} showPoses={showJoints}
                     registered={p.registered} flagged={liveFlagged} hidden={[...occluded]}
                   />
                 </div>
               )}
               {p.cameras.map((c) => (
                 <RemoteLiveView
-                  key={c.cameraId} cam={c} open={p.openLive} registered={p.registered}
+                  key={c.cameraId} cam={c} open={p.openLive} registered={p.registered} showPoses={showJoints}
                   flagged={liveFlagged.filter((id) => camNoOfSeat(id) === c.camNo)}
                   hidden={[...occluded].filter((id) => camNoOfSeat(id) === c.camNo)}
                 />
