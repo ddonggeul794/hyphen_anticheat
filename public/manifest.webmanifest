@@ -1,6 +1,6 @@
 {
-  "name": "시험 감독 보조",
-  "short_name": "감독 보조",
+  "name": "Repeat Watch",
+  "short_name": "Repeat Watch",
   "description": "대면 종이 시험에서 한 학생에게만 되풀이되는 움직임을 감독관에게 알립니다. 판정은 감독관이 합니다. 영상은 저장하지 않습니다.",
   "lang": "ko",
   "id": "./",
@@ -9,7 +9,7 @@
   "display": "standalone",
   "orientation": "any",
   "background_color": "#f5f7fb",
-  "theme_color": "#1e3a8a",
+  "theme_color": "#2754e2",
   "icons": [
     { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
     { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },

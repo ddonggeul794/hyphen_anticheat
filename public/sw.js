@@ -1,6 +1,6 @@
 // 설치형 웹앱용 서비스 워커. 앱 파일(화면 코드·모델·wasm·아이콘)만 이 기기에 저장해 두 번째 실행부터 빨리 뜨게 한다.
 // 영상·좌표·로그는 다루지 않는다. 중계 서버 연결(wss)과 다른 주소 요청은 건드리지 않는다.
-const CACHE = 'anticheat-v1';
+const CACHE = 'anticheat-v2'; // 아이콘을 바꿔서 올림
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => {

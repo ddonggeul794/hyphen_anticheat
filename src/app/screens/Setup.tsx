@@ -32,7 +32,7 @@ export function Login({ onLogin, onCameraMode }: { onLogin: (u: User) => void; o
     <div className="page narrow">
       <Steps cur={0} />
       <div className="panel stack">
-        <h1>시험 감독 보조</h1>
+        <h1>Repeat Watch</h1>
         <p className="muted">대면 종이 시험에서 한 학생에게만 되풀이되는 움직임을 표시합니다. 판정은 감독관이 합니다. 영상은 저장하지 않습니다.</p>
         <label className="field">
           학교 계정
