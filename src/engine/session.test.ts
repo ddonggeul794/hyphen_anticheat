@@ -56,6 +56,18 @@ describe('SessionAnalyzer 자리 비움·가림', () => {
     expect(a.mode('A')).toBe('active');
   });
 
+  it('화장실 예외(자리 비움 대기)를 눌러도 실제로 나갔다 와야 복귀로 본다', () => {
+    const a = examAnalyzer();
+    run(a, 5, (_s, i) => sitting(i));
+    a.setMode('A', 'away');
+    // 예외를 누른 뒤 10초 더 앉아 있음 → 아직 복귀 아님
+    expect(run(a, 15, (_s, i) => sitting(i), 5.1).presence).toHaveLength(0);
+    // 일어서서 나감(20초 비움) → 돌아옴
+    const r = run(a, 50, (s, i) => (s < 17 ? standing(i) : s < 37 ? null : sitting(i)), 15.1);
+    expect(r.presence.map((e) => e.kind)).toEqual(['returned']);
+    expect(r.presence[0]!.t).toBeCloseTo(40_000, -3); // 37초 + returnSec 3초
+  });
+
   it('앉은 채로 안 보이면(가림) 자리 비움이 아니라 가림 경보', () => {
     const a = examAnalyzer();
     const r = run(a, 30, (s, i) => (s < 5 || s > 25 ? sitting(i) : null));

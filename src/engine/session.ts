@@ -64,6 +64,8 @@ export class SessionAnalyzer {
   private gone = new Map<string, { since: number; stood: boolean; left: boolean }>();
   /** 자리 비움 중 다시 보이기 시작한 시각 */
   private back = new Map<string, number>();
+  /** away 좌석이 실제로 비었는지 (비기 시작한 시각, 비었다고 확인되면 true). 화장실 예외는 학생이 아직 앉아 있을 때 누르므로 필요 */
+  private vacant = new Map<string, number | true>();
   private n = 0;
   private patrol = false;
   /** 감독관이 확인하러 간 좌석: 가림 경보를 내지 않는다 */
@@ -116,6 +118,7 @@ export class SessionAnalyzer {
     this.monitors.get(seatId)?.reset();
     this.gone.delete(seatId);
     this.back.delete(seatId);
+    this.vacant.delete(seatId);
   }
 
   /** 전체 중단·재개. 재개하면 중단 전후가 이어진 동작이 생기지 않게 좌석별 흐름을 비운다. */
@@ -125,6 +128,7 @@ export class SessionAnalyzer {
     this.monitors.forEach((m) => m.reset());
     this.gone.clear();
     this.back.clear();
+    this.vacant.clear();
   }
 
   /** 한 좌석만 지금 앉은 사람으로 다시 등록한다 (지각 입실, 자리 이동 조정 뒤). 사람이 없으면 false. */
@@ -207,6 +211,14 @@ export class SessionAnalyzer {
     if (this.mode(id) === 'away') {
       if (!seen) {
         this.back.delete(id);
+        // returnSec 이상 비어 있어야 "자리를 비웠다"고 본다 (그 전에 보이는 것은 아직 나가는 중)
+        const v = this.vacant.get(id);
+        if (v === undefined) this.vacant.set(id, t);
+        else if (v !== true && t - v >= this.c.presence.returnSec * 1000) this.vacant.set(id, true);
+        return null;
+      }
+      if (this.vacant.get(id) !== true) {
+        this.vacant.delete(id);
         return null;
       }
       const since = this.back.get(id) ?? t;
@@ -224,6 +236,7 @@ export class SessionAnalyzer {
     if (g.stood && !g.left && t - g.since >= this.c.presence.leaveSec * 1000) {
       g.left = true;
       this.setMode(id, 'away');
+      this.vacant.set(id, true); // 이미 leaveSec 동안 비어 있었다
       return { seatId: id, kind: 'left', t };
     }
     return null;
@@ -235,6 +248,7 @@ export class SessionAnalyzer {
     this.modes.clear();
     this.gone.clear();
     this.back.clear();
+    this.vacant.clear();
     this.n = 0;
   }
 }
