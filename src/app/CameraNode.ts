@@ -140,10 +140,14 @@ export class CameraNode {
   /** 새 영상 프레임마다 한 번 처리한다 */
   private loop(): void {
     let lastTime = -1;
+    let lastRun = -Infinity;
     const step = () => {
       if (!this.running) return;
-      if (this.detector && this.video.readyState >= 2 && this.video.currentTime !== lastTime) {
+      const now = performance.now();
+      // config.maxFps보다 빠르게 처리하지 않는다 (기준값을 맞춘 처리 속도와 맞추기 위함). 10%는 프레임 간격 흔들림 여유
+      if (this.detector && this.video.readyState >= 2 && this.video.currentTime !== lastTime && now - lastRun >= 900 / this.c.maxFps) {
         lastTime = this.video.currentTime;
+        lastRun = now;
         this.process(this.detector.detect(this.video, performance.now()));
       }
       this.handle = requestAnimationFrame(step);

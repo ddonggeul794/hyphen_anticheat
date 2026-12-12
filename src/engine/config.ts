@@ -8,6 +8,9 @@ export const config = {
   useZ: false,
   numPoses: 4, // 시연 인원에 맞춤. 많이 늘리면 느려짐
   visibilityMin: 0.5, // 초기 추정
+  // 처리할 최대 프레임 수(초당). 떨림 제거 창(window)·끝 유지(endHoldFrames)가 프레임 수 단위라, 기준값을 맞춘 촬영(약 10fps)과
+  // 크게 다른 속도로 돌면 결과가 달라진다. 2026-12-12 휴대폰(16fps)에서 노트북(5fps)보다 감지가 약했다 → 10에서 자른다.
+  maxFps: 10,
   smoothing: { type: 'savgol', window: 7, order: 2 }, // 초기 추정. window는 프레임 수(홀수)라 FPS가 낮으면 시간으로는 길어진다
   // 속도 단위: 어깨너비/초. startSpeed를 넘으면 동작 시작, endSpeed 아래로 endHoldFrames 프레임 유지되면 끝.
   // 속도 기준: 노트북 웹캠 직접 확인(2026-12-11, 약 4fps, 떨림 제거 창 7)에서 가만히 있을 때 약 0.10,

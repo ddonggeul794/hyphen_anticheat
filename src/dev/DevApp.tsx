@@ -499,12 +499,15 @@ export function DevApp() {
 
     if (live) {
       let lastVideoTime = -1;
+      let lastRun = -Infinity;
       const useRvfc = 'requestVideoFrameCallback' in video;
       const step = () => {
         if (stopped) return;
         const d = detectorRef.current;
-        if (d && video.readyState >= 2 && video.currentTime !== lastVideoTime) {
+        // 앱과 같은 최대 처리 속도 (config.maxFps)
+        if (d && video.readyState >= 2 && video.currentTime !== lastVideoTime && performance.now() - lastRun >= 900 / cfgRef.current.maxFps) {
           lastVideoTime = video.currentTime;
+          lastRun = performance.now();
           frameSizeRef.w = video.videoWidth;
           frameSizeRef.h = video.videoHeight;
           const t0 = performance.now();
